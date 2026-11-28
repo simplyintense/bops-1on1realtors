@@ -456,7 +456,7 @@ const idsSorted = (ms: Match[]) => ms.map((m) => m.property_id).sort();
 test("'Central' matches the Central Trinidad listings (Chaguanas, Cunupia, Couva, Freeport, and the places in Central) and not Port of Spain or North West", async () => {
   const got = await regionMatches("Central");
   assert.deepEqual(idsSorted(got), ["brentwood", "chaguanas", "couva", "cunupia", "freeport", "riverview"]);
-  for (const m of got) assert.equal(m.reasons[0].startsWith("Same area (Central)"), true, `${m.property_id}: ${m.reasons[0]}`);
+  for (const m of got) assert.equal(m.reasons[0].startsWith("In region (Central)"), true, `${m.property_id}: ${m.reasons[0]}`);
 });
 
 test("'Central' does not match Fort George, St James, Cascade or Woodbrook, even with a neighbour list that names them", async () => {
@@ -954,7 +954,7 @@ test("a Tobago-only brief: the CRM returns Tobago listings only, never Gasparee,
   const r = await run(TOBAGO_BRIEF, { listings: [...TRINIDAD_HOUSES, ...TOBAGO_HOUSES], areas: ISLAND_AREAS });
   assert.equal(r.status, 200);
   assert.deepEqual(idsOf(r).sort(), ["scarborough", "west-tobago"]);
-  for (const m of matchesOf(r)) assert.equal(m.reasons[0].startsWith("Same area ("), true, m.reasons[0]);
+  for (const m of matchesOf(r)) assert.match(m.reasons[0], /^(In region|Same area) \(/, m.reasons[0]);
 });
 
 test("a Tobago-only brief: the WhatsApp offers are Tobago ones only, and a Trinidad offer is out whatever its row says", async () => {
@@ -1108,9 +1108,10 @@ test("a ranged brief gives the WhatsApp offers the same range: an offer at TT$3.
   assert.match(waOf(r)[0].reasons[0], /TT\$3\.5m fits TT\$3m–6\.5m budget/);
 });
 
-test("a brief with only budget_min has no ceiling: a listing far above the minimum is still a match, and one 20% under is out", async () => {
+test("a brief with only budget_min is an unknown budget: no price check, so every listing is a match, with no price points and no 'fits' reason", async () => {
   const r = await run({ ...RANGE_BRIEF, budget_max: undefined }, { listings: [PRICED_HOUSE("high", 20_000_000), PRICED_HOUSE("low", 2_000_000), PRICED_HOUSE("ok", 3_200_000)] });
-  assert.deepEqual(idsOf(r).sort(), ["high", "ok"]);
+  assert.deepEqual(idsOf(r).sort(), ["high", "low", "ok"]);
+  for (const m of matchesOf(r)) assert.match(m.reasons[0], /no budget given/, m.reasons[0]);
 });
 
 /** The unknown-places file the route writes, read back (name and counts). */

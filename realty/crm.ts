@@ -118,17 +118,12 @@ export class Crm {
   }
 
   /**
-   * The buyers and tenants for the vendor matching (automatch-vendor.ts): the read-only view first, else the table (as contacts()
-   * does). Only the columns CLIENT_DEMAND_COLUMNS names are read, never notes, contact details or requirement text.
+   * The buyers and tenants for the vendor matching (automatch-vendor.ts): the read-only view only. A failed read throws; there is no
+   * fallback to crm_clients, which RLS would empty for the bot login (an empty list would look like no buyers). Only the columns
+   * CLIENT_DEMAND_COLUMNS names are read, never notes, contact details or requirement text.
    */
   async clientDemand(): Promise<CrmClientDemand[]> {
-    let rows: Record<string, unknown>[];
-    try {
-      rows = await this.readAll("bops_crm_clients", CLIENT_DEMAND_COLUMNS);
-    } catch {
-      rows = await this.readAll("crm_clients", CLIENT_DEMAND_COLUMNS);
-    }
-    return rows.map(demandOf);
+    return (await this.readAll("bops_crm_clients", CLIENT_DEMAND_COLUMNS)).map(demandOf);
   }
 
   /** One approved proposal's row. Refuses unless ONEON1_CRM_WRITES=1 and the proposal is approved and unblocked. */
@@ -162,13 +157,16 @@ export type CrmClientDemand = {
   budgetMax: number | null;
   budgetCurrency: string | null;
   bedroomsMin: number | null;
-  bathroomsMin: number | null;
+  /** The most beds of a range (null for a single figure). */
+  bedroomsMax: number | null;
+  /** Not read from the view (it has no such column): null for live rows. Kept for matching rows injected in tests. */
+  bathroomsMin?: number | null;
   preferredLocations: unknown[];
   propertyTypes: string[];
   updatedAt: string | null;
 };
 
-const CLIENT_DEMAND_COLUMNS = "id,agent_id,name,status,is_purchaser,is_vendor,listing_type,budget_min,budget_max,budget_currency,bedrooms_min,bathrooms_min,preferred_locations,property_types,updated_at";
+const CLIENT_DEMAND_COLUMNS = "id,agent_id,name,status,is_purchaser,is_vendor,listing_type,budget_min,budget_max,budget_currency,bedrooms_min,bedrooms_max,preferred_locations,property_types,updated_at";
 
 /** A CRM row as a CrmClientDemand. Numbers that PostgREST sends as text are read as numbers; anything else is null. */
 function demandOf(r: Record<string, unknown>): CrmClientDemand {
@@ -184,7 +182,7 @@ function demandOf(r: Record<string, unknown>): CrmClientDemand {
     budgetMax: numberOrNull(r.budget_max),
     budgetCurrency: (r.budget_currency as string) ?? null,
     bedroomsMin: numberOrNull(r.bedrooms_min),
-    bathroomsMin: numberOrNull(r.bathrooms_min),
+    bedroomsMax: numberOrNull(r.bedrooms_max),
     preferredLocations: Array.isArray(r.preferred_locations) ? r.preferred_locations : [],
     propertyTypes: Array.isArray(r.property_types) ? r.property_types.filter((t): t is string => typeof t === "string") : [],
     updatedAt: (r.updated_at as string) ?? null,
