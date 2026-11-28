@@ -15,8 +15,8 @@ import type { Listing } from "./source.ts";
  * Eligibility is the live matching rules, not a copy of them: fitsOurListing and the area tiers from live-match.ts. So every
  * pair here is one matchOurListings would also give. Money is compared in TTD at the fixed rate (fx.ts). The score is this file's:
  *   price 25    the listing at or under the budget is full (a range: anywhere from its floor to its ceiling); linear down to 0 at 20%
- *               past the edge (PRICE_BAND); a missing price or budget is 0
- *   area 30     same area 30, nearby 15
+ *               past the edge (PRICE_BAND); a missing price or budget is 0, and a floor with no ceiling is an unknown budget (0)
+ *   area 30     same area 30, a region asked for by name ("North West") 20, nearby 15
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
@@ -32,6 +32,8 @@ export const STRONG = 75;
 export const FAIR = 50;
 
 const WEIGHT = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5 } as const;
+/** A region-level ask's area points when the listing is in the region (a named place gets WEIGHT.area). */
+const AREA_IN_REGION = 20;
 const DAY_MS = 86_400_000;
 /** Recency by the ask's age in whole days: [the most days in the tier, its points]. Over the last tier is 0. */
 const RECENCY_TIERS: readonly (readonly [number, number])[] = [
@@ -100,28 +102,29 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   // Both prices in TTD (fx.ts), so a USD ask and a TTD listing compare, and the other way round.
   const lp = listingTtd(l);
   const shownListing = isUsd(l.currency) ? moneyWithTtd(l.price, "USD", l.ttdEquiv) : shortMoney(l.price, "TTD");
-  // A range has a floor (budgetMin) and a ceiling (budget); a single figure is the ceiling, and a floor alone has no ceiling.
+  // A range has a floor (budgetMin) and a ceiling (budget); a single figure is the ceiling. A floor with no ceiling is an unknown budget.
   const floor = ask.budgetMin ?? null;
   const ceiling = ask.budget ?? null;
-  const shownCeiling = ceiling ? (isUsd(cur) ? moneyWithTtd(ceiling, "USD") : shortMoney(ceiling, "TTD")) : "";
-  const label = floor && ceiling ? `${shortMoney(floor, cur)}–${shortMoney(ceiling, cur).replace(/^(TT|US)\$/, "")}` : floor ? `${shortMoney(floor, cur)} minimum` : shownCeiling;
+  const label = floor && ceiling ? `${shortMoney(floor, cur)}–${shortMoney(ceiling, cur).replace(/^(TT|US)\$/, "")}` : ceiling ? (isUsd(cur) ? moneyWithTtd(ceiling, "USD") : shortMoney(ceiling, "TTD")) : "";
   let price: { points: number; text: string };
-  if (!floor && !ceiling) price = { points: 0, text: "no budget given" };
+  if (!ceiling) price = { points: 0, text: "no budget given" };
   else if (!lp) price = { points: 0, text: "no price listed" };
   else {
     const lowTtd = floor ? ttdValue(floor, cur) : null;
-    const highTtd = ceiling ? ttdValue(ceiling, cur) : null;
+    const highTtd = ttdValue(ceiling, cur);
     if (lowTtd !== null && lp < lowTtd) {
       const under = (lowTtd - lp) / lowTtd;
       price = { points: WEIGHT.price * Math.max(0, 1 - under / PRICE_BAND), text: `${shownListing}, ${Math.round(under * 100)}% under the ${label} budget` };
-    } else if (highTtd !== null && lp > highTtd) {
+    } else if (lp > highTtd) {
       const over = (lp - highTtd) / highTtd;
       price = { points: WEIGHT.price * Math.max(0, 1 - over / PRICE_BAND), text: `${shownListing}, ${Math.round(over * 100)}% over the ${label} budget` };
     } else price = { points: WEIGHT.price, text: `${shownListing} ${floor ? "fits" : "within"} ${label} budget` };
   }
 
   let area: { points: number; text: string };
-  if (o.areaRelation === "same") area = { points: WEIGHT.area, text: `Same area (${ask.area})` };
+  // A region asked for by name is less than a place: the listing is somewhere in it, not in the place the ask named.
+  if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: `In region (${ask.area})` };
+  else if (o.areaRelation === "same") area = { points: WEIGHT.area, text: `Same area (${ask.area})` };
   else if (o.areaRelation === "nearby") area = { points: WEIGHT.area / 2, text: nearbyDriveLabel(l.area || "a neighbour", o.driveMinutes ?? null) };
   else area = { points: 0, text: "area not checked" };
 

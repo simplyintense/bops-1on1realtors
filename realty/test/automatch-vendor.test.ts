@@ -7,7 +7,7 @@ import { MemoryAreaResolver, type Place } from "../flow/areas.ts";
 import { FAIR, STRONG } from "../flow/automatch.ts";
 import type { CrmClientDemand } from "../crm.ts";
 import type { AgentReply } from "../node/agent-search.ts";
-import { automatchVendor } from "../node/automatch-vendor.ts";
+import { automatchVendor, VENDOR_CLIENT_MAX_AGE_DAYS, VENDOR_REQUEST_MAX_AGE_DAYS } from "../node/automatch-vendor.ts";
 import type { SearchRow } from "../node/search-store.ts";
 import { GATE_OPEN_PATHS } from "../../lib/gate.ts";
 
@@ -61,6 +61,7 @@ const CLIENT = (over: Partial<CrmClientDemand> = {}): CrmClientDemand => ({
   budgetMax: 2_200_000,
   budgetCurrency: "TTD",
   bedroomsMin: 2,
+  bedroomsMax: null,
   bathroomsMin: null,
   preferredLocations: [loc("West Hills", "North West")],
   propertyTypes: ["apartment"],
@@ -116,7 +117,7 @@ async function run(body: unknown, o: RunOpts = {}): Promise<AgentReply> {
   });
 }
 
-type ClientOut = { client_id: string; name: string | null; client_type: string; intent: string; locations: string[]; score: number; reasons: string[]; status: string | null };
+type ClientOut = { client_id: string; name: string | null; client_type: string; intent: string; locations: string[]; bedrooms_min: number | null; bedrooms_max: number | null; score: number; reasons: string[]; status: string | null };
 type DemandOut = { id: string; title: string; score: number; reasons: string[]; excerpt: string | null; post_url: string | null; posted_at: string | null };
 const clientsOf = (r: AgentReply) => r.body.client_matches as ClientOut[];
 const demandOf = (r: AgentReply) => r.body.whatsapp_requests as DemandOut[];
@@ -264,50 +265,75 @@ test("a failed CRM read is a 503 when it's the only source, and a warning otherw
   for (const secret of [CRM_ANON, CRM_PASSWORD, TOKEN]) assert.equal(text.includes(secret), false);
 });
 
-test("the CRM read asks the view first, then the table, with only the columns it needs (no notes, contact details or requirements)", async () => {
-  const urls: string[] = [];
-  const row = {
-    id: "client-row-0001",
-    agent_id: 3,
-    name: "Invented Buyer Ann",
-    status: "active",
-    is_purchaser: true,
-    is_vendor: false,
-    listing_type: "for-sale",
-    budget_min: 1_500_000,
-    budget_max: "2200000",
-    budget_currency: "TTD",
-    bedrooms_min: 2,
-    bathrooms_min: null,
-    preferred_locations: [loc("West Hills", "North West")],
-    property_types: ["apartment"],
-    updated_at: "2026-11-18T12:00:00.000Z",
-    notes: "invented note that must never leave",
-    email: "invented-buyer@example.test",
-    phone: "+1 868 555 0199",
-    additional_requirements: "invented requirement text",
-  };
-  const fetcher = (async (input: RequestInfo | URL) => {
+/** A CRM row as the view returns it (PostgREST sends a numeric budget as text), with the fields that must never leave. */
+const VIEW_ROW = {
+  id: "client-row-0001",
+  agent_id: 3,
+  name: "Invented Buyer Ann",
+  status: "active",
+  is_purchaser: true,
+  is_vendor: false,
+  listing_type: "for-sale",
+  budget_min: 1_500_000,
+  budget_max: "2200000",
+  budget_currency: "TTD",
+  bedrooms_min: 2,
+  bedrooms_max: 3,
+  preferred_locations: [loc("West Hills", "North West")],
+  property_types: ["apartment"],
+  updated_at: "2026-11-18T12:00:00.000Z",
+  notes: "invented note that must never leave",
+  email: "invented-buyer@example.test",
+  phone: "+1 868 555 0199",
+  additional_requirements: "invented requirement text",
+};
+
+/** A fake CRM: the sign-in, then the view's answer. Any other read (the table, say) gets VIEW_ROW, so a table read would show as a client. */
+function fakeCrm(view: () => Response, urls: string[]): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
     const url = String(input);
     urls.push(url);
     if (url.includes("/auth/v1/token")) return Response.json({ access_token: SESSION, expires_in: 3600 });
-    if (url.includes("/rest/v1/bops_crm_clients")) return new Response("not found", { status: 404 });
-    if (url.includes("/rest/v1/crm_clients")) return Response.json([row]);
-    return new Response("not found", { status: 404 });
+    if (url.includes("/rest/v1/bops_crm_clients")) return view();
+    return Response.json([VIEW_ROW]);
   }) as typeof fetch;
-  const r = await run(WEST_HILLS_FLAT, { env: CRM_ENV, fetcher, demand: [] });
+}
+
+test("the CRM read is the view only, with the columns it needs (bedrooms_max, no bathrooms, notes, contact details or requirements)", async () => {
+  const urls: string[] = [];
+  const r = await run(WEST_HILLS_FLAT, { env: CRM_ENV, fetcher: fakeCrm(() => Response.json([VIEW_ROW]), urls), demand: [] });
   assert.equal(r.status, 200);
   assert.deepEqual(clientIds(r), ["client-row-0001"]);
-  const view = urls.findIndex((u) => u.includes("/rest/v1/bops_crm_clients"));
-  const table = urls.findIndex((u) => u.includes("/rest/v1/crm_clients"));
-  assert.ok(view >= 0 && table > view, "the view is tried first, then the table");
-  const select = new URL(urls[table]).searchParams.get("select") ?? "";
-  for (const col of ["id", "agent_id", "name", "status", "is_purchaser", "is_vendor", "listing_type", "budget_min", "budget_max", "budget_currency", "bedrooms_min", "bathrooms_min", "preferred_locations", "property_types"]) {
+  const reads = urls.filter((u) => u.includes("/rest/v1/"));
+  assert.deepEqual(reads.map((u) => new URL(u).pathname), ["/rest/v1/bops_crm_clients"], "no table read");
+  const select = new URL(reads[0]).searchParams.get("select") ?? "";
+  for (const col of ["id", "agent_id", "name", "status", "is_purchaser", "is_vendor", "listing_type", "budget_min", "budget_max", "budget_currency", "bedrooms_min", "bedrooms_max", "preferred_locations", "property_types"]) {
     assert.ok(select.split(",").includes(col), col);
   }
-  for (const col of ["notes", "email", "phone", "additional_requirements"]) assert.equal(select.split(",").includes(col), false, col);
+  for (const col of ["bathrooms_min", "notes", "email", "phone", "additional_requirements"]) assert.equal(select.split(",").includes(col), false, col);
   const text = JSON.stringify(r);
   for (const leak of ["invented note", "invented-buyer@example.test", "555 0199", "invented requirement", CRM_ANON, CRM_PASSWORD, SESSION]) assert.equal(text.includes(leak), false, leak);
+});
+
+test("a view that refuses the read is a warning and no client matches: no fallback to the table, which would read as no buyers", async () => {
+  for (const status of [400, 404]) {
+    const urls: string[] = [];
+    const r = await run(WEST_HILLS_FLAT, { env: CRM_ENV, fetcher: fakeCrm(() => new Response("refused", { status }), urls), demand: [DEMAND()] });
+    assert.equal(r.status, 200, String(status));
+    assert.deepEqual(clientsOf(r), [], String(status));
+    assert.equal(metaOf(r).crm_candidates, 0, String(status));
+    assert.equal((metaOf(r).warnings as string[]).length, 1, String(status));
+    assert.deepEqual(urls.filter((u) => u.includes("/rest/v1/")).map((u) => new URL(u).pathname), ["/rest/v1/bops_crm_clients"], String(status));
+    assert.deepEqual(demandOf(r).map((m) => m.id), ["D1"], "the WhatsApp requests are still scored");
+  }
+});
+
+test("a readable view is scored into client_matches, with no warning", async () => {
+  const urls: string[] = [];
+  const r = await run(WEST_HILLS_FLAT, { env: CRM_ENV, fetcher: fakeCrm(() => Response.json([VIEW_ROW]), urls), demand: [] });
+  assert.deepEqual(clientIds(r), ["client-row-0001"]);
+  assert.equal(metaOf(r).crm_candidates, 1);
+  assert.equal(metaOf(r).warnings, undefined);
 });
 
 /* ---------------- CRM eligibility ---------------- */
@@ -373,6 +399,65 @@ test("bathrooms_min is a floor: a known count below it is out, an unknown count 
   assert.deepEqual(clientIds(await run(WEST_HILLS_FLAT, { clients: [fine] })), ["fine"]);
   const unknown = CLIENT({ id: "unknown", bathroomsMin: 3 });
   assert.deepEqual(clientIds(await run({ ...WEST_HILLS_FLAT, bathrooms: null }, { clients: [unknown] })), ["unknown"]);
+});
+
+test("a client's bedroom range is a range: a 3-bed listing in 2 to 3 is full bed points, a 4-bed one more (half), a 1-bed is out", async () => {
+  const range = CLIENT({ id: "range", bedroomsMin: 2, bedroomsMax: 3 });
+  const three = await run({ ...WEST_HILLS_FLAT, bedrooms: 3 }, { clients: [range] });
+  const m = clientsOf(three)[0];
+  assert.deepEqual(clientIds(three), ["range"]);
+  assert.equal(m.score, 100, "in the range is full beds");
+  assert.match(m.reasons[0], /3 beds \(asked 2–3 beds\)/);
+  assert.doesNotMatch(m.reasons[0], /one more|fewer/);
+  assert.equal(m.bedrooms_min, 2);
+  assert.equal(m.bedrooms_max, 3);
+  assert.equal(clientsOf(await run({ ...WEST_HILLS_FLAT, bedrooms: 4 }, { clients: [range] }))[0].score, 90, "one more than the most is half the bed points");
+  assert.deepEqual(clientIds(await run({ ...WEST_HILLS_FLAT, bedrooms: 1 }, { clients: [range] })), []);
+  const single = clientsOf(await run(WEST_HILLS_FLAT, { clients: [CLIENT({ id: "single" })] }))[0];
+  assert.equal(single.bedrooms_max, null, "a single figure has no most");
+});
+
+test("a buyer or tenant with only a budget floor is an unknown budget: no price points, no 'fits … minimum', even against a dear rent", async () => {
+  const tenant = CLIENT({ id: "floor-only", listingType: "for-rent", budgetMin: 12_000, budgetMax: null, budgetCurrency: "TTD", bedroomsMin: 2 });
+  const dear = { listing_type: "rent", location: "West Hills", property_type: "apartment", price: 7_000, currency: "USD", bedrooms: 2, bathrooms: 2 };
+  const r = await run(dear, { clients: [tenant] });
+  const m = clientsOf(r)[0];
+  assert.deepEqual(clientIds(r), ["floor-only"]);
+  assert.match(m.reasons[0], /no budget given/);
+  assert.doesNotMatch(m.reasons[0], /fits|minimum/);
+  assert.equal(m.score, 75, "every part but the price (25) is full, so the price adds nothing");
+});
+
+test("CRM clients not updated for 90 days are left out; one updated 48 days ago is in, and one with no update date is in", async () => {
+  const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
+  const r = await run(WEST_HILLS_FLAT, {
+    clients: [
+      CLIENT({ id: "fresh", updatedAt: daysAgo(48) }),
+      CLIENT({ id: "stale", updatedAt: daysAgo(102) }),
+      CLIENT({ id: "edge-in", updatedAt: daysAgo(VENDOR_CLIENT_MAX_AGE_DAYS) }),
+      CLIENT({ id: "edge-out", updatedAt: daysAgo(VENDOR_CLIENT_MAX_AGE_DAYS + 1) }),
+      CLIENT({ id: "undated", updatedAt: null }),
+    ],
+  });
+  assert.deepEqual(clientIds(r).sort(), ["edge-in", "fresh", "undated"]);
+  assert.equal(metaOf(r).crm_candidates, 3, "a stale client is not a candidate either");
+});
+
+test("WhatsApp requests posted more than 30 days ago are left out; one posted 14 days ago, or exactly 30, is in, and one with no date is in", async () => {
+  const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
+  // Each is from its own sender, so the same-sender fold doesn't merge them.
+  const r = await run(WEST_HILLS_FLAT, {
+    clients: [],
+    demand: [
+      DEMAND({ id: "recent", firstSentAt: daysAgo(14), lastSentAt: daysAgo(1) }),
+      DEMAND({ id: "old", senderPhone: "+1 868 555 0152", firstSentAt: daysAgo(31), lastSentAt: daysAgo(1) }),
+      DEMAND({ id: "edge-in", senderPhone: "+1 868 555 0151", firstSentAt: daysAgo(VENDOR_REQUEST_MAX_AGE_DAYS), lastSentAt: daysAgo(1) }),
+      DEMAND({ id: "edge-out", senderPhone: "+1 868 555 0153", firstSentAt: daysAgo(VENDOR_REQUEST_MAX_AGE_DAYS + 1), lastSentAt: daysAgo(1) }),
+      DEMAND({ id: "undated", senderPhone: "+1 868 555 0150", firstSentAt: undefined, lastSentAt: "" }),
+    ],
+  });
+  assert.deepEqual(demandOf(r).map((m) => m.id).sort(), ["edge-in", "recent", "undated"]);
+  assert.equal(metaOf(r).whatsapp_candidates, 3, "a stale request is not a candidate either");
 });
 
 test("the best place per client is kept, and a client appears once", async () => {
@@ -562,7 +647,7 @@ test("the client's contact details and notes are not in the reply", async () => 
   const withContacts = CLIENT({ id: "contact" });
   const r = await run(WEST_HILLS_FLAT, { clients: [withContacts] });
   assert.equal(clientsOf(r).length, 1);
-  assert.deepEqual(Object.keys(clientsOf(r)[0]).sort(), ["agent_id", "budget_max", "budget_min", "bedrooms_min", "client_id", "client_type", "currency", "intent", "locations", "name", "property_type", "reasons", "score", "status"].sort());
+  assert.deepEqual(Object.keys(clientsOf(r)[0]).sort(), ["agent_id", "bedrooms_max", "bedrooms_min", "budget_max", "budget_min", "client_id", "client_type", "currency", "intent", "locations", "name", "property_type", "reasons", "score", "status"].sort());
 });
 
 test("the gate lists the vendor path as open and as a tailnet path", () => {

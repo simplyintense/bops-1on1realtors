@@ -517,13 +517,25 @@ test("a range: under the floor or over the ceiling is linear to 0 at 20% past th
   assert.equal(priceScore({}, 8_500_000).parts.price, 0);
 });
 
-test("a floor with no ceiling: full at or above it, 20% tolerance below, and no ceiling at all", () => {
+test("a floor with no ceiling is an unknown budget: no price points and 'no budget given', and it is still eligible above the floor", async () => {
   const minOnly = { budget: null, budgetMin: 3_000_000 };
-  assert.equal(priceScore(minOnly, 3_000_000).parts.price, 25);
-  assert.equal(priceScore(minOnly, 20_000_000).parts.price, 25, "no ceiling");
-  assert.ok(Math.abs(priceScore(minOnly, 2_700_000).parts.price - 12.5) < 1e-9);
-  assert.match(priceScore(minOnly, 2_700_000).reason, /10% under the TT\$3m minimum budget/);
-  assert.match(priceScore(minOnly, 4_000_000).reason, /fits TT\$3m minimum budget/);
+  for (const price of [2_700_000, 3_000_000, 4_000_000, 20_000_000]) {
+    assert.equal(priceScore(minOnly, price).parts.price, 0, `TT$${price}`);
+    assert.match(priceScore(minOnly, price).reason, /no budget given/);
+  }
+  assert.doesNotMatch(priceScore(minOnly, 4_000_000).reason, /minimum|fits/);
+  const pairs = await automatchPairs([RANGE_ASK(minOnly)], [HOUSE_AT(20_000_000)], AREAS, NOW);
+  assert.equal(pairs.length, 1, "no ceiling: a far-above-floor house is eligible");
+});
+
+test("a region asked for by name is 20 area points for a listing in it; a named place is 30, and the reason says which", () => {
+  const inRegion = scoreOf({ area: "North West" }, {});
+  assert.equal(inRegion.parts.area, 20);
+  assert.equal(inRegion.score, 90);
+  assert.match(inRegion.reason, /^In region \(North West\), /);
+  assert.equal(scoreOf({ area: "Westmoorings" }, {}).parts.area, 30);
+  assert.match(scoreOf({ area: "Westmoorings" }, {}).reason, /^Same area \(Westmoorings\), /);
+  assert.equal(scoreOf({ area: "Central locations" }, {}).parts.area, 30, "the Central group is a named group, not a region");
 });
 
 test("a single budget has no floor: under the figure is full, however far under (the eligibility band is the only floor)", () => {

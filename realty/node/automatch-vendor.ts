@@ -21,6 +21,11 @@ import type { SearchRow } from "./search-store.ts";
  */
 
 const VENDOR_DEFAULT_LIMIT = 15;
+/** A CRM client not updated for more than this many days is left out of the vendor matching (a stale buyer). */
+export const VENDOR_CLIENT_MAX_AGE_DAYS = 90;
+/** A WhatsApp request posted more than this many days ago is left out of the vendor matching. */
+export const VENDOR_REQUEST_MAX_AGE_DAYS = 30;
+const DAY_MS = 86_400_000;
 export const VENDOR_SOURCES = ["crm_clients", "whatsapp_requests"] as const;
 export type VendorSource = (typeof VENDOR_SOURCES)[number];
 
@@ -83,6 +88,7 @@ export async function automatchVendor(req: AutomatchVendorRequest, env: Env, o: 
     try {
       clients = await clientsOf(env, o);
     } catch {
+      console.warn(JSON.stringify({ automatchVendor: "crm-clients-unreadable" }));
       clients = null;
     }
     if (clients === null) {
@@ -225,6 +231,7 @@ function leadOf(c: CrmClientDemand, listing: Listing): Lead | null {
     intent: intent === "rent" ? "rent" : "buy",
     area: null,
     beds: c.bedroomsMin,
+    bedsMax: c.bedroomsMax,
     propertyType: propertyTypeOf(c),
     priceMin: c.budgetMin,
     priceMax: c.budgetMax,
@@ -243,6 +250,7 @@ function askOfLead(lead: Lead, place: string, i: number): AutomatchAsk {
     id: `${c.id}#${i}`,
     area: place,
     beds: c.bedroomsMin,
+    bedsMax: c.bedroomsMax,
     budget: c.budgetMax,
     budgetMin: c.budgetMin,
     currency: currencyOf(c.budgetCurrency) ?? "TTD",
@@ -252,9 +260,16 @@ function askOfLead(lead: Lead, place: string, i: number): AutomatchAsk {
   };
 }
 
+/** Older than `days` before `now`. A missing or unparseable date is never old: it can't be checked. */
+function olderThan(iso: string | null | undefined, days: number, now: Date): boolean {
+  const t = Date.parse(iso ?? "");
+  return Number.isFinite(t) && now.getTime() - t > days * DAY_MS;
+}
+
 /** The clients who could take the property (candidates), and the best place per client at FAIR or above, best first. */
 async function matchClients(clients: CrmClientDemand[], listing: Listing, ctx: ScoringContext, now: Date): Promise<{ candidates: number; ranked: { pair: AutomatchPair; lead: Lead }[] }> {
   const leads = clients.flatMap((c) => {
+    if (olderThan(c.updatedAt, VENDOR_CLIENT_MAX_AGE_DAYS, now)) return [];
     const lead = leadOf(c, listing);
     return lead ? [lead] : [];
   });
@@ -288,6 +303,7 @@ function clientMatchOf({ pair, lead }: { pair: AutomatchPair; lead: Lead }) {
     budget_max: c.budgetMax,
     currency: currencyOf(c.budgetCurrency) ?? "TTD",
     bedrooms_min: c.bedroomsMin,
+    bedrooms_max: c.bedroomsMax,
     property_type: propertyTypeOf(c),
     score: pair.score,
     reasons: [pair.reason],
@@ -306,7 +322,7 @@ async function matchDemand(rows: SearchRow[], listing: Listing, ctx: ScoringCont
   const byId = new Map(rows.map((r) => [r.id, r] as const));
   const asks = rows.flatMap((r) => {
     const ask = askOf(r);
-    return ask ? [ask] : [];
+    return ask && !olderThan(ask.postedAt ?? ask.lastSeenAt, VENDOR_REQUEST_MAX_AGE_DAYS, now) ? [ask] : [];
   });
   const eligible = asks.filter((a) => fitsOurListing(requestOf(a), listing));
   const pairs = await automatchPairs(eligible, [listing], ctx.areas, now, ctx.knowledge);

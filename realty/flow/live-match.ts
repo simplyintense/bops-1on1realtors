@@ -130,7 +130,7 @@ export const categoryOfListing = (l: Listing): Category => {
 /**
  * Our active CRM listings that fit the request, by the market's co-broke rules with no scoring: sale vs rent; same or a
  * nearby area (same-area or neighbour tier, same island; same region alone isn't nearby); price within 20% of the budget
- * either way (from 20% under the least to 20% over the most; a single figure is both; a least alone has no ceiling) in
+ * either way (from 20% under the least to 20% over the most; a single figure is both; a least alone is an unknown budget, no check) in
  * the same currency; the beds rule (bedsFit); and the same kind of place (land, commercial or residential). A field the
  * listing doesn't give (no price, no beds) can't be checked, so it passes, as on the market. Same area first, then
  * nearby, then the price closest to the budget. Never throws: an area that can't be resolved only matches its own name.
@@ -194,9 +194,9 @@ export function bedsFit(r: Pick<LiveRequest, "beds" | "bedsMax">, beds: number):
 export function fitsOurListing(r: LiveRequest, l: Listing): boolean {
   const type = r.intent === "rent" ? "rent" : "sale";
   const cat = categoryOfRequest(r.propertyType);
-  // A least with no most has no ceiling; a single figure is both (its band runs 20% either side of it).
+  // A least with no most is an unknown budget: no price check. A single figure is both (its band runs 20% either side of it).
   const top = r.priceMax;
-  const bottom = r.priceMin ?? r.priceMax;
+  const bottom = top === null ? null : (r.priceMin ?? top);
   const cp = listingTtd(l);
   const hi = top !== null ? ttdValue(top, r.currency) * (1 + PRICE_BAND) : null;
   const lo = bottom !== null ? ttdValue(bottom, r.currency) * (1 - PRICE_BAND) : null;
