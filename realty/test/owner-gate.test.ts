@@ -83,3 +83,17 @@ test("the daily digest is read by any signed-in staff member (owner: false for a
   assert.ok("digest" in owner && owner.owner === true);
   assert.equal(reads, 2);
 });
+
+test("miles@1on1realtors.com is an owner when it is on BOPS_OWNER_EMAILS, whatever the case; a listed owner who is not a CRM agent is still an owner", () => {
+  const env = {
+    ...GATE,
+    BOPS_ALLOWED_EMAILS: "@1on1realtors.com,@simplyintense.com",
+    BOPS_OWNER_EMAILS: "miles@simplyintense.com,admin@1on1realtors.com,miles@1on1realtors.com",
+  };
+  assert.equal(ownerAllowed("miles@1on1realtors.com", env), true);
+  assert.equal(ownerAllowed("Miles@1on1Realtors.com", env), true, "the sign-in's case does not matter");
+  assert.equal(ownerAllowed("miles@simplyintense.com", env), true);
+  assert.equal(ownerAllowed("admin@1on1realtors.com", env), true);
+  assert.equal(ownerAllowed("wendy@1on1realtors.com", env), false, "an allowlisted staff email is not an owner unless it is on the owner list");
+  assert.equal(ownerAllowed("kerry@1on1realtors.com", env), false, "a regular agent stays scoped");
+});

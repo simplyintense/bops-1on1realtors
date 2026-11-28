@@ -393,6 +393,29 @@ test("the agent is matched by email, whatever the case, and an unknown signed-in
   assert.deepEqual([stranger.pairs.length, stranger.strong, stranger.fair], [0, 0, 0], "not in the CRM: no pairs, no counts");
 });
 
+test("an owner who is not a CRM agent still sees every pair and the breakdown, not an empty agent view", async () => {
+  const root = storeRoot([DEMAND_ROW()]);
+  const { seam } = fakeSeam([HELD_BY_DANA, HELD_BY_EVE, UNASSIGNED], [DANA, EVE]);
+  const env = {
+    ...GATE,
+    BOPS_ALLOWED_EMAILS: "@1on1realtors.com,@1on1.example",
+    BOPS_OWNER_EMAILS: "miles@simplyintense.com,admin@1on1realtors.com,miles@1on1realtors.com",
+  };
+  const owner = await staffAutomatch({ email: "miles@1on1realtors.com", env, root, seam, areas: AREAS, now: NOW });
+  assert.ok("pairs" in owner && owner.owner === true, "miles@1on1realtors.com is an owner even with no CRM agent record");
+  assert.deepEqual(owner.pairs.map((p) => p.listing.agentId ?? 0).sort((a, b) => a - b), [0, 7, 8], "every pair, including unassigned");
+  assert.ok(owner.agentCounts && owner.agentCounts.length === 3, "the Assigned to agents breakdown is present");
+  assert.equal("dedupe" in owner, true);
+
+  const mixed = await staffAutomatch({ email: "Miles@1on1Realtors.com", env, root, seam, areas: AREAS, now: NOW });
+  assert.ok("pairs" in mixed && mixed.owner === true && mixed.pairs.length === 3);
+
+  const agent = await staffAutomatch({ email: AGENT, env, root, seam, areas: AREAS, now: NOW });
+  assert.ok("pairs" in agent && agent.owner === false);
+  assert.deepEqual(agent.pairs.map((p) => p.listing.agentId), [7], "regular agents stay scoped to their own listings");
+  assert.equal("agentCounts" in agent, false);
+});
+
 test("an agent with no listings gets an empty view, not an error", async () => {
   const root = storeRoot([DEMAND_ROW()]);
   const { seam } = fakeSeam([HELD_BY_EVE, UNASSIGNED], [DANA, EVE]);
