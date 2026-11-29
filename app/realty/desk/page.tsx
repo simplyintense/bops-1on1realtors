@@ -10,7 +10,7 @@ import { LeadCards } from "./lead-cards";
 import { RecommendationsPanel } from "./recommendations-panel";
 import { leadsSectionCopy, showFeedStatus } from "./copy";
 import { leadCardId } from "@/realty/flow/automatch-leads.ts";
-import { CARD_PAGE_SIZE, hrefWithParams, pageWindow, slicePage, type QueryParams } from "@/realty/flow/pagination.ts";
+import { CARD_PAGE_SIZE, firstParam, hrefWithParams, pageWindow, slicePage, type QueryParams } from "@/realty/flow/pagination.ts";
 import { PaginationBar } from "../pagination-bar";
 import { LeadCardHashPage } from "./lead-hash-page";
 
@@ -29,9 +29,10 @@ export default async function RealtyDesk({ searchParams }: { searchParams: Promi
   const { email, owner } = await viewer();
   const raw = await searchParams;
   const showHidden = (Array.isArray(raw.hidden) ? raw.hidden[0] : raw.hidden) === "1";
+  const attention = firstParam(raw, "attention") === "1";
   // Never throws out of the page: a failure is the panel's error state.
   const recs = await staffRecommendations({ email, showHidden }).catch(() => null);
-  const leads = await staffLeads({ email, showHidden }).catch(() => null);
+  const leads = await staffLeads({ email, showHidden, attention }).catch(() => null);
   const feedStatus = showFeedStatus(owner) ? webhookStatusLabel(readWebhookStatus(periskopeRoot())) : null;
   const leadWindow = pageWindow({ page: raw.page, pageSize: CARD_PAGE_SIZE, total: leads?.cards.length ?? 0 });
   const leadView = leads ? { ...leads, cards: slicePage(leads.cards, leadWindow) } : leads;
@@ -78,6 +79,8 @@ export default async function RealtyDesk({ searchParams }: { searchParams: Promi
             owner={owner}
             showHidden={showHidden}
             toggleHref={hrefWithParams("/realty/desk", raw, { hidden: showHidden ? undefined : "1", page: undefined })}
+            attention={attention}
+            attentionHref={hrefWithParams("/realty/desk", raw, { attention: attention ? undefined : "1", page: undefined })}
           />
           {leadWindow.total ? <PaginationBar path="/realty/desk" raw={raw} window={leadWindow} /> : null}
         </div>

@@ -14,15 +14,19 @@ import {
   type AlertInput,
   type AlertSentRow,
 } from "./automatch-alert.ts";
-import { listingPriceText, publicListingUrl } from "./automatch-leads.ts";
+import { isStale, listingPriceText, publicListingUrl } from "./automatch-leads.ts";
 import type { Env } from "./env.ts";
 import { phoneLabel } from "./listing-contact.ts";
 import { shortListingTitle } from "./listing-title.ts";
+import { STATUS_LABEL, type FollowUp, type StatusRow } from "./match-status.ts";
 
 /**
  * The daily Auto-Match summary: one email covering the previous 24 hours of alerts that were actually sent, for Wendy and
  * admin (Chrystalle), with Miles on BCC. This module is the builder and the schedule check only: it never sends. The body
  * never names Periskope, Fly, Supabase, "Bops", or a WhatsApp group, and it never links to bop.1on1realtors.com.
+ * Each alert also carries its follow-up from the match-status store (who marked it and when), or No mark / Stale. Stale in
+ * this email is the same two-hour rule as the lead card, measured from when the alert was sent. Open means no mark. Recipients
+ * are unchanged.
  *
  * Portable: no node:*, no next, no bare process.
  */
@@ -92,7 +96,61 @@ export type SummaryBuildOpts = {
   to?: readonly string[];
   bcc?: readonly string[];
   replyTo?: string;
+  /** Match follow-ups. Absent or empty means every alert is still unmarked. */
+  statuses?: readonly StatusRow[];
 };
+
+function followOfItem(item: SummaryItem, statuses: readonly StatusRow[]): FollowUp | null {
+  const row = statuses.find((r) => r.requestId === item.requestId && r.listingKey === item.listingKey);
+  if (!row) return null;
+  return { status: row.status, by: row.by, at: row.at };
+}
+
+function isOpenItem(item: SummaryItem, statuses: readonly StatusRow[]): boolean {
+  return followOfItem(item, statuses) == null;
+}
+
+/** Stale in this email: no mark, and the alert was sent at least two hours before `now`. */
+function itemStale(item: SummaryItem, now: Date): boolean {
+  return isStale(item.sentAt, null, now);
+}
+
+export function followUpLine(item: SummaryItem, statuses: readonly StatusRow[], now: Date): string {
+  const follow = followOfItem(item, statuses);
+  if (follow) {
+    const who = follow.by ?? "Signed in";
+    const when = shortDateTimeAst(follow.at) || "time not on file";
+    return `Follow-up: ${STATUS_LABEL[follow.status]} · ${who} · ${when}`;
+  }
+  return itemStale(item, now) ? "Follow-up: Stale (no mark)" : "Follow-up: No mark";
+}
+
+export function openCountOf(items: readonly SummaryItem[], statuses: readonly StatusRow[]): number {
+  return items.filter((i) => isOpenItem(i, statuses)).length;
+}
+
+export function unmarkedLine(items: readonly SummaryItem[], statuses: readonly StatusRow[], now: Date): string {
+  const open = items.filter((i) => isOpenItem(i, statuses));
+  if (!open.length) return "Every alert has a mark.";
+  const stale = open.filter((i) => itemStale(i, now)).length;
+  const n = open.length;
+  const verb = n === 1 ? "has" : "have";
+  if (stale === 0) return `${n} ${verb} no mark yet.`;
+  if (stale === n) return n === 1 ? "1 has no mark yet, and it is Stale." : `${n} have no mark yet, all of them Stale.`;
+  return `${n} have no mark yet, ${stale} of them Stale.`;
+}
+
+/** Unmarked alerts, oldest sent first. */
+export function stillOpenItems(items: readonly SummaryItem[], statuses: readonly StatusRow[]): SummaryItem[] {
+  return items
+    .filter((i) => isOpenItem(i, statuses))
+    .slice()
+    .sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt) || a.requestId.localeCompare(b.requestId));
+}
+
+function stillOpenLine(item: SummaryItem, now: Date): string {
+  return `${item.toName} · ${item.listingTitle} · ${itemStale(item, now) ? "Stale" : "No mark"}`;
+}
 
 export type SummaryGroup = { agent: string; to: string; items: SummaryItem[] };
 
@@ -309,41 +367,62 @@ function scoreLine(item: SummaryItem): string {
   return item.score > 0 ? `${item.score}. ${item.fit}` : item.fit;
 }
 
-function groupHeading(g: SummaryGroup): string {
+function groupHeading(g: SummaryGroup, statuses: readonly StatusRow[]): string {
   const who = g.to ? `${g.agent} (${g.to})` : g.agent;
-  return `${who}: ${countWord(g.items.length)}`;
+  return `${who}: ${countWord(g.items.length)}, ${openCountOf(g.items, statuses)} open`;
 }
 
-function itemText(item: SummaryItem): string[] {
+function itemText(item: SummaryItem, statuses: readonly StatusRow[], now: Date): string[] {
   const lines = [
     listingLine(item) + (item.publicUrl ? ` · here: ${item.publicUrl}` : ""),
     `Sent: ${shortDateTimeAst(item.sentAt) || "time not on file"}`,
     `Contact: ${contactLine(item)}`,
     `Score: ${scoreLine(item)}`,
+    followUpLine(item, statuses, now),
   ];
   if (item.excerpt) lines.push(`Request: "${item.excerpt}"`);
   return lines;
 }
 
-function renderText(groups: readonly SummaryGroup[], alerts: number, agents: number, now: Date): string {
+function renderText(
+  groups: readonly SummaryGroup[],
+  alerts: number,
+  agents: number,
+  now: Date,
+  statuses: readonly StatusRow[],
+  items: readonly SummaryItem[],
+): string {
   const lines: string[] = [];
   if (!alerts) {
     lines.push(EMPTY_LINE);
     return `${lines.join("\n")}\n`;
   }
-  lines.push(introLine(now), "", totalsLine(alerts, agents), "");
+  lines.push(introLine(now), "", totalsLine(alerts, agents), unmarkedLine(items, statuses, now), "");
   for (const g of groups) {
-    lines.push(groupHeading(g));
+    lines.push(groupHeading(g, statuses));
     for (const item of g.items) {
       lines.push("");
-      lines.push(...itemText(item));
+      lines.push(...itemText(item, statuses, now));
     }
+    lines.push("");
+  }
+  const open = stillOpenItems(items, statuses);
+  if (open.length) {
+    lines.push("Still open", "");
+    for (const item of open) lines.push(stillOpenLine(item, now));
     lines.push("");
   }
   return `${lines.join("\n").trim()}\n`;
 }
 
-function renderHtml(groups: readonly SummaryGroup[], alerts: number, agents: number, now: Date): string {
+function renderHtml(
+  groups: readonly SummaryGroup[],
+  alerts: number,
+  agents: number,
+  now: Date,
+  statuses: readonly StatusRow[],
+  items: readonly SummaryItem[],
+): string {
   const e = escapeHtml;
   const parts = ["<!doctype html>", "<html><body>"];
   if (!alerts) {
@@ -353,8 +432,9 @@ function renderHtml(groups: readonly SummaryGroup[], alerts: number, agents: num
   }
   parts.push(`<p>${e(introLine(now))}</p>`);
   parts.push(`<p>${e(totalsLine(alerts, agents))}</p>`);
+  parts.push(`<p>${e(unmarkedLine(items, statuses, now))}</p>`);
   for (const g of groups) {
-    parts.push(`<h3>${e(groupHeading(g))}</h3>`);
+    parts.push(`<h3>${e(groupHeading(g, statuses))}</h3>`);
     for (const item of g.items) {
       const listing = item.publicUrl
         ? `${e(listingLine(item))} · <a href="${e(item.publicUrl)}">here</a>`
@@ -364,10 +444,18 @@ function renderHtml(groups: readonly SummaryGroup[], alerts: number, agents: num
         `<li><strong>Sent:</strong> ${e(shortDateTimeAst(item.sentAt) || "time not on file")}</li>`,
         `<li><strong>Contact:</strong> ${e(contactLine(item))}</li>`,
         `<li><strong>Score:</strong> ${e(scoreLine(item))}</li>`,
+        `<li><strong>Follow-up:</strong> ${e(followUpLine(item, statuses, now).replace(/^Follow-up: /, ""))}</li>`,
       ];
       if (item.excerpt) rows.push(`<li><strong>Request:</strong> “${e(item.excerpt)}”</li>`);
       parts.push(`<ul>${rows.join("")}</ul>`);
     }
+  }
+  const open = stillOpenItems(items, statuses);
+  if (open.length) {
+    parts.push("<h3>Still open</h3>");
+    parts.push("<ul>");
+    for (const item of open) parts.push(`<li>${e(stillOpenLine(item, now))}</li>`);
+    parts.push("</ul>");
   }
   parts.push("</body></html>");
   return parts.join("\n");
@@ -383,8 +471,9 @@ export function buildDailySummary(items: readonly SummaryItem[], o: SummaryBuild
   const bcc = [...(o.bcc ?? parseAddressList(SUMMARY_BCC_DEFAULT))];
   const from = o.from ?? `${ALERT_NAME} <${ALERT_FROM_ADDRESS_DEFAULT}>`;
   const subject = subjectOf(alerts, o.now, o.test === true);
-  const text = renderText(groups, alerts, agents, o.now);
-  const html = renderHtml(groups, alerts, agents, o.now);
+  const statuses = o.statuses ?? [];
+  const text = renderText(groups, alerts, agents, o.now, statuses, items);
+  const html = renderHtml(groups, alerts, agents, o.now, statuses, items);
   return {
     to,
     cc: [],
@@ -406,7 +495,7 @@ export function dailySummaryFromEnv(
   items: readonly SummaryItem[],
   env: Env,
   now: Date,
-  o: { test?: boolean } = {},
+  o: { test?: boolean; statuses?: readonly StatusRow[] } = {},
 ): DailySummary {
   return buildDailySummary(items, {
     now,
@@ -415,6 +504,7 @@ export function dailySummaryFromEnv(
     to: o.test ? [TEST_ALERT_TO] : dailySummaryTo(env),
     bcc: o.test ? [] : dailySummaryBcc(env),
     replyTo: alertReplyTo(env),
+    statuses: o.statuses,
   });
 }
 

@@ -257,3 +257,63 @@ test("a bop listing URL is never used as the public link", () => {
   assert.doesNotMatch(mail.text + mail.html, /bop\.1on1realtors\.com/);
   assert.doesNotMatch(mail.html, /<a href=/);
 });
+
+test("each alert carries its follow-up, or No mark / Stale from when the alert was sent; group headings show the open count", () => {
+  const dana = itemOf(ROW(), SENT_A);
+  const eveRow = ROW(
+    { listingKey: KEY_B, score: 82, agentEmail: "eve@1on1.example" },
+    { postId: RID_B, area: "Glencoe", beds: 2, budget: 9_000, type: "apartment", listingType: "rent", originalText: "Looking to rent a 2 bed apartment in Glencoe, around 9k." },
+    { title: "GLENCOE FLAT", url: URL_B, area: "Glencoe", type: "apartment", beds: 2, price: 8_000, agentId: 8, agentName: "Eve Other" },
+  );
+  const eve = itemOf(eveRow, SENT_B);
+  const unmarked = buildDailySummary([dana, eve], { now: NOW });
+  assert.match(unmarked.text, /Dana Holder \(dana@1on1\.example\): 1 alert, 1 open/);
+  assert.match(unmarked.text, /Eve Other \(eve@1on1\.example\): 1 alert, 1 open/);
+  assert.match(unmarked.text, /2 have no mark yet, all of them Stale/);
+  assert.match(unmarked.text, /Follow-up: Stale \(no mark\)/);
+  assert.match(unmarked.text, /Still open/);
+  assert.match(unmarked.text, /Dana Holder · .* · Stale/);
+  assert.match(unmarked.html, /<strong>Follow-up:<\/strong> Stale \(no mark\)/);
+  assert.doesNotMatch(unmarked.text, /bop\.1on1realtors/);
+
+  const markedAt = "2026-11-16T14:00:00.000Z"; // 10:00 AM AST
+  const statuses = [
+    { requestId: RID_A, listingKey: KEY_A, status: "contacted" as const, by: "dana@1on1.example", at: markedAt },
+  ];
+  const mixed = buildDailySummary([dana, eve], { now: NOW, statuses });
+  assert.match(mixed.text, /Dana Holder \(dana@1on1\.example\): 1 alert, 0 open/);
+  assert.match(mixed.text, /Eve Other \(eve@1on1\.example\): 1 alert, 1 open/);
+  assert.match(mixed.text, /1 has no mark yet, and it is Stale/);
+  assert.match(mixed.text, /Follow-up: Contacted · dana@1on1\.example · Mon 16 Nov, 10:00 AM AST/);
+  assert.match(mixed.text, /Follow-up: Stale \(no mark\)/);
+  assert.match(mixed.text, /Still open\n\nEve Other · /);
+  assert.doesNotMatch(mixed.text, /Still open[\s\S]*Dana Holder/);
+
+  const both = buildDailySummary([dana, eve], {
+    now: NOW,
+    statuses: [
+      { requestId: RID_A, listingKey: KEY_A, status: "not-a-fit" as const, by: null, at: markedAt },
+      { requestId: RID_B, listingKey: KEY_B, status: "viewing-booked" as const, by: "eve@1on1.example", at: markedAt },
+    ],
+  });
+  assert.match(both.text, /Every alert has a mark/);
+  assert.match(both.text, /Follow-up: Not a fit · Signed in · /);
+  assert.match(both.text, /Follow-up: Viewing booked · /);
+  assert.doesNotMatch(both.text, /Still open/);
+
+  const freshNow = new Date("2026-11-16T13:00:00.000Z"); // 9:00 AM AST: SENT_A is 30 min old, SENT_B is just now
+  const fresh = buildDailySummary([dana, eve], { now: freshNow });
+  assert.match(fresh.text, /2 have no mark yet\./);
+  assert.doesNotMatch(fresh.text, /Stale/);
+  assert.match(fresh.text, /Follow-up: No mark/);
+  assert.match(fresh.text, / · No mark/);
+});
+
+test("an empty morning email is still only the empty line, even if leftover statuses exist", () => {
+  const mail = buildDailySummary([], {
+    now: NOW,
+    statuses: [{ requestId: RID_A, listingKey: KEY_A, status: "contacted" as const, by: "dana@1on1.example", at: SENT_A }],
+  });
+  assert.equal(mail.text, `${EMPTY_LINE}\n`);
+  assert.doesNotMatch(mail.html, /Still open|Follow-up|no mark/);
+});
