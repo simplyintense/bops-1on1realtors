@@ -11,6 +11,7 @@ import { PaginationBar } from "../pagination-bar";
 import { Notice } from "../notice";
 import { LeadCards } from "../desk/lead-cards";
 import { viewer } from "../viewer";
+import { HowItMatches } from "./how-it-matches";
 
 /**
  * 1on1 CRM Automatch: WhatsApp buyer and renter demand (the Supply & Demand store) matched against our active CRM listings,
@@ -51,7 +52,10 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
   return (
     <main className="mx-auto w-full max-w-6xl px-5 py-10">
       <p className="rt-eyebrow">Read only</p>
-      <h1 className="mt-2 text-3xl font-semibold">Automatch</h1>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-semibold">Automatch</h1>
+        <HowItMatches />
+      </div>
       <p className="rt-muted mt-3">
         {view.owner
           ? "WhatsApp buyer and renter requests matched against our active CRM listings, each pair scored 0–100. Read only: nothing here is sent, and nothing is written to the CRM."
