@@ -604,6 +604,21 @@ test("opening WhatsApp does not record a status; only Yes I sent it or Not a fit
   assert.doesNotMatch(recs, /OpenWhatsApp|Did you send it/);
 });
 
+test("once an outcome is set, optional reason chips sit under it; one tap saves that reason; they are not required", () => {
+  const src = readFileSync(new URL("../../app/realty/desk/follow-up-buttons.tsx", import.meta.url), "utf8");
+  assert.match(src, /Reason \(optional\)/);
+  assert.match(src, /function ReasonChips/);
+  assert.match(src, /\{current \? <ReasonChips/);
+  assert.match(src, /FEEDBACK_REASONS\.map/);
+  assert.match(src, /onPick=\{\(reason\) => save\(current\.status, \{ reason/);
+  assert.match(src, /pressed \? undefined : onPick\(r\)/);
+  assert.match(src, /Skipping them leaves the outcome with no reason/);
+  const learn = readFileSync(new URL("../flow/agent-feedback.ts", import.meta.url), "utf8");
+  assert.match(learn, /listing-unavailable/);
+  assert.match(learn, /wrong-area/);
+  assert.match(learn, /client-not-interested/);
+});
+
 test("nothing new calls fetch: the lead code is read and checked, and the route runs with fetch refused", async () => {
   const files = ["../flow/automatch-leads.ts", "../node/automatch-leads.ts", "../../app/realty/desk/lead-cards.tsx"];
   for (const f of files) {

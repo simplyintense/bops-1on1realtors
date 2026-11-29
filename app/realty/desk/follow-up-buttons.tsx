@@ -7,10 +7,11 @@ import { FEEDBACK_REASONS, MATCH_STATUSES, REASON_LABEL, STATUS_LABEL, type Feed
 /**
  * The follow-up buttons on a listing match: Contacted, Viewing booked, Not a fit, Already in touch, Closed. A press saves the
  * status to Bops's own record (POST /api/realty/match-status); pressing the pressed button again clears it (and its feedback).
- * On a lead card (`feedback`), once an outcome is set, an optional reason and note can be added, saved with that outcome. The
- * one-tap outcomes don't send a reason. The page is refreshed from the server after a save, so the desk's hidden matches and
- * the digest's statuses are the server's. `note` is a line the server wrote (the digest's who and when). Nothing here sends a
- * message or touches the CRM.
+ * Once an outcome is set, optional reason chips sit under it. One tap saves that reason with the outcome already marked.
+ * Skipping them leaves the outcome with no reason. A pressed reason is left alone. On a lead card (`feedback`), an optional
+ * note can still be added. Which reasons teach Auto-Match is agent-feedback.ts and is not decided here. The page is refreshed
+ * from the server after a save. `note` is a line the server wrote (the digest's who and when). Nothing here sends a message
+ * or touches the CRM.
  */
 export function FollowUpButtons({ requestId, listingKey, current, note, feedback = false }: { requestId: string; listingKey: string; current: FollowUp | null; note: string | null; feedback?: boolean }) {
   const router = useRouter();
@@ -53,6 +54,7 @@ export function FollowUpButtons({ requestId, listingKey, current, note, feedback
         })}
       </div>
       {note ? <p className="rt-muted text-xs">{note}</p> : null}
+      {current ? <ReasonChips current={current} busy={busy} onPick={(reason) => save(current.status, { reason, ...(current.note ? { note: current.note } : {}) })} /> : null}
       {feedback && current ? (
         <FeedbackForm key={`${current.status}|${current.reason ?? ""}|${current.note ?? ""}`} current={current} busy={busy} onSave={(reason, text) => save(current.status, { ...(reason ? { reason } : {}), ...(text ? { note: text } : {}) })} />
       ) : null}
@@ -61,7 +63,27 @@ export function FollowUpButtons({ requestId, listingKey, current, note, feedback
   );
 }
 
-/** The optional reason and note for an outcome already set. Starts from what's saved; "Save" sends the outcome again with them. */
+/**
+ * Optional reason chips, shown as soon as an outcome is set. One tap saves the reason with that outcome and keeps any note.
+ * Tapping the reason already saved does nothing. No extra screen, and not required.
+ */
+function ReasonChips({ current, busy, onPick }: { current: FollowUp; busy: boolean; onPick: (reason: FeedbackReason) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="rt-muted text-xs">Reason (optional)</span>
+      {FEEDBACK_REASONS.map((r) => {
+        const pressed = current.reason === r;
+        return (
+          <button key={r} type="button" className="rt-chip" aria-pressed={pressed} disabled={busy} onClick={() => (pressed ? undefined : onPick(r))}>
+            {REASON_LABEL[r]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The optional note for an outcome already set. The reason is the chips above. "Save reason" still accepts a reason from the select so an existing note path keeps working. */
 function FeedbackForm({ current, busy, onSave }: { current: FollowUp; busy: boolean; onSave: (reason: FeedbackReason | undefined, note: string) => void }) {
   const [reason, setReason] = useState<string>(current.reason ?? "");
   const [text, setText] = useState<string>(current.note ?? "");
