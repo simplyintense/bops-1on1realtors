@@ -16,6 +16,7 @@ import { PeriskopeStore, requestIdOf } from "./periskope-store.ts";
 import { periskopeRoot } from "./periskope-root.ts";
 import { withSearchStore, type SearchRow } from "./search-store.ts";
 import type { KnownTerm } from "../flow/knowledge.ts";
+import type { Listing } from "../flow/source.ts";
 
 /**
  * 1on1 CRM Automatch (app/realty/automatch, realty/cli/automatch.ts): WhatsApp demand from the search store matched against
@@ -126,7 +127,7 @@ export async function loadAutomatch(o: AutomatchOpts = {}): Promise<AutomatchRes
 }
 
 /** The matching, with the CRM's agents too (the leads need them to tell whose listing is whose). Read only. */
-export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: AutomatchResult; agents: SeamAgent[] }> {
+export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: AutomatchResult; agents: SeamAgent[]; listings: Listing[]; demand: SearchRow[] }> {
   const env = o.env ?? runtimeEnv();
   const root = o.root ?? periskopeRoot(env);
   const seam = o.seam ?? crmSeamFromEnv(env, o.fetcher);
@@ -142,7 +143,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
     return a ? [a] : [];
   });
   const none = { strong: { before: 0, after: 0 }, fair: { before: 0, after: 0 } };
-  if (crm.status !== "ok") return { result: { demand: usable.length, asks: asks.length, listings: 0, crmText: crm.text, strong: 0, fair: 0, dedupe: none, pairs: [] }, agents };
+  if (crm.status !== "ok") return { result: { demand: usable.length, asks: asks.length, listings: 0, crmText: crm.text, strong: 0, fair: 0, dedupe: none, pairs: [] }, agents, listings: [], demand };
 
   const active = crm.listings.filter((l) => l.status === "active");
   const areas = o.areas ?? areasOf(root, env, o.fetcher, taught);
@@ -158,7 +159,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const groups = foldSameSenderPairs(learned);
   const dedupe = dedupeCounts(learned);
   const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId.get(p.ask.id), names));
-  return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents };
+  return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents, listings: crm.listings, demand };
 }
 
 /** The area resolver, kept for ten minutes as the intake keeps its own (periskope-intake.ts oursAreas), so a page load doesn't look the same areas up again. */

@@ -11,8 +11,10 @@ import { REASON_LABEL, STATUS_LABEL, followUpsOf, type FollowUp, type StatusRow 
  * sends, writes, or records Contacted. No phone number, WhatsApp link, message body, or group name is in a row.
  *
  * Stale is the same two-hour rule as the daily email, measured from when the alert was sent, and only while there is no outcome.
- * Title and ask come from the current Automatch pair for that request and listing. A sent alert with no current pair is omitted
- * (the listing or ask is no longer on Automatch), not guessed.
+ * Title and ask come from the current Automatch pair when there is one, else from the CRM listing and the stored ask. A sent
+ * alert is still returned when the pair is no longer on Automatch (below fair, or the ask was parked), including once it has a
+ * mark (Completed). It is omitted only when the listing is no longer on the CRM, so the holding agent cannot be named without
+ * falling back to the owner-all view. Unassigned listings are still nobody's. A suppressed alert is not included.
  *
  * Portable: no node:*, no next, no bare process.
  */
@@ -23,6 +25,12 @@ export const LEAD_CARD_QUERY = /^lead-[0-9a-f]{24}-[0-9a-f]{8}$/;
 export type HoldingAlertPair = {
   listingKey: string;
   ask: LeadInput["ask"];
+  listing: LeadInput["listing"];
+};
+
+/** A CRM listing this GET may use when the pair is no longer on Automatch. */
+export type HoldingListing = {
+  listingKey: string;
   listing: LeadInput["listing"];
 };
 
@@ -66,6 +74,10 @@ export function holdingAgentAlerts(
   o: {
     agents: readonly { id: number; email: string | null }[];
     pairs: readonly HoldingAlertPair[];
+    /** CRM listings by listing key (active, sold or withdrawn). Used when there is no current pair. */
+    listings?: readonly HoldingListing[];
+    /** Stored asks by request id, phone and message body already dropped. Used when there is no current pair. */
+    asks?: readonly LeadInput["ask"][];
     sent: readonly AlertSentRow[];
     statuses: readonly StatusRow[];
     now: Date;
@@ -85,22 +97,35 @@ export function holdingAgentAlerts(
     const k = `${id}|${p.listingKey}`;
     if (!pairOf.has(k)) pairOf.set(k, p);
   }
+  const listingOf = new Map<string, LeadInput["listing"]>();
+  for (const l of o.listings ?? []) {
+    if (!listingOf.has(l.listingKey)) listingOf.set(l.listingKey, l.listing);
+  }
+  const askOf = new Map<string, LeadInput["ask"]>();
+  for (const a of o.asks ?? []) {
+    const id = a.postId;
+    if (!id || askOf.has(id)) continue;
+    askOf.set(id, a);
+  }
   const out: HoldingAgentAlert[] = [];
   for (const r of firstSentByKey(o.sent)) {
     const p = pairOf.get(`${r.requestId}|${r.listingKey}`);
-    if (!p) continue;
-    if (p.listing.agentId == null || p.listing.agentId !== agentId) continue;
-    const holdingAgentEmail = emailOf.get(p.listing.agentId);
+    const listing = p?.listing ?? listingOf.get(r.listingKey);
+    if (!listing) continue;
+    if (listing.agentId == null || listing.agentId !== agentId) continue;
+    const holdingAgentEmail = emailOf.get(listing.agentId);
     if (!holdingAgentEmail) continue;
+    const ask = p?.ask ?? askOf.get(r.requestId) ?? null;
     const follow = followUpsOf(o.statuses, r.requestId)[r.listingKey] ?? null;
-    out.push(holdingAlertOf(r, p, follow, o.now, holdingAgentEmail));
+    out.push(holdingAlertOf(r, listing, ask, follow, o.now, holdingAgentEmail));
   }
   return out;
 }
 
 export function holdingAlertOf(
   r: AlertSentRow,
-  p: HoldingAlertPair,
+  listing: LeadInput["listing"],
+  ask: LeadInput["ask"] | null,
   follow: FollowUp | null,
   now: Date,
   holdingAgentEmail: string,
@@ -108,8 +133,8 @@ export function holdingAlertOf(
   return {
     leadCardId: leadCardId(r.requestId, r.listingKey),
     sentAt: r.at,
-    listingTitle: shortListingTitle(p.listing),
-    ask: askLine(p.ask),
+    listingTitle: shortListingTitle(listing),
+    ask: ask ? askLine(ask) : "",
     holdingAgentEmail,
     outcome: follow?.status ?? null,
     outcomeLabel: follow ? STATUS_LABEL[follow.status] : null,

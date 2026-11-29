@@ -18,7 +18,8 @@ import type { StatusRow } from "../flow/match-status.ts";
 import { NOT_CONNECTED, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun } from "../node/automatch.ts";
-import { holdingPairsOf, loadHoldingAgentAlerts } from "../node/holding-agent-alerts.ts";
+import { holdingAsksOf, holdingListingsOf, holdingPairsOf, loadHoldingAgentAlerts } from "../node/holding-agent-alerts.ts";
+import { ourListingKey } from "../flow/agent-feedback.ts";
 import { PeriskopeStore, requestIdOf } from "../node/periskope-store.ts";
 
 /**
@@ -72,10 +73,12 @@ const sent = (over: Partial<AlertSentRow> = {}): AlertSentRow => ({
   ...over,
 });
 
-const run = (email: string | null, o: { agents?: { id: number; email: string | null }[]; pairs?: HoldingAlertPair[]; sent?: AlertSentRow[]; statuses?: StatusRow[]; now?: Date } = {}) =>
+const run = (email: string | null, o: { agents?: { id: number; email: string | null }[]; pairs?: HoldingAlertPair[]; listings?: { listingKey: string; listing: LeadInput["listing"] }[]; asks?: LeadInput["ask"][]; sent?: AlertSentRow[]; statuses?: StatusRow[]; now?: Date } = {}) =>
   holdingAgentAlerts(email, {
     agents: o.agents ?? AGENTS,
     pairs: o.pairs ?? [LEAD()],
+    ...(o.listings ? { listings: o.listings } : {}),
+    ...(o.asks ? { asks: o.asks } : {}),
     sent: o.sent ?? [sent()],
     statuses: o.statuses ?? [],
     now: o.now ?? NOW,
@@ -121,15 +124,48 @@ test("a desk owner who also holds listings still only gets those listings, each 
   assert.equal(run(EVE, { agents, pairs, sent: rows })[0]?.holdingAgentEmail, EVE);
 });
 
-test("suppressed alerts, unassigned listings, and sent alerts with no current Automatch pair are omitted", () => {
+test("suppressed alerts, unassigned listings, and sent alerts whose listing is no longer on the CRM are omitted", () => {
   const unassigned = LEAD({ postId: RID2 }, { agentId: null, agentName: null }, KEY2);
   const rows = [
     sent({ kind: "suppressed" }),
     sent({ requestId: RID2, listingKey: KEY2, kind: "sent" }),
-    sent({ requestId: "aaaaaaaaaaaaaaaaaaaaaaaa", listingKey: KEY, kind: "sent" }),
+    sent({ requestId: "aaaaaaaaaaaaaaaaaaaaaaaa", listingKey: "url:https://gone.example/x", kind: "sent" }),
   ];
-  assert.deepEqual(run(DANA, { pairs: [LEAD(), unassigned], sent: rows }), []);
-  assert.deepEqual(run(OWNER, { pairs: [LEAD(), unassigned], sent: rows }), []);
+  assert.deepEqual(run(DANA, { pairs: [LEAD(), unassigned], listings: [{ listingKey: KEY, listing: LEAD().listing }, { listingKey: KEY2, listing: unassigned.listing }], sent: rows }), []);
+  assert.deepEqual(run(OWNER, { pairs: [LEAD(), unassigned], listings: [{ listingKey: KEY, listing: LEAD().listing }], sent: rows }), []);
+});
+
+test("a sent alert with no current Automatch pair is still returned when that agent holds the CRM listing, marked or not", () => {
+  const gone = "aaaaaaaaaaaaaaaaaaaaaaaa";
+  const listing = { listingKey: KEY, listing: LEAD().listing };
+  const rows = [sent({ requestId: gone, listingKey: KEY, at: new Date(NOW.getTime() - 5 * HOUR).toISOString() })];
+  const bare = run(DANA, { pairs: [], listings: [listing], sent: rows });
+  assert.equal(bare.length, 1);
+  assert.equal(bare[0].holdingAgentEmail, DANA);
+  assert.equal(bare[0].leadCardId, leadCardId(gone, KEY));
+  assert.equal(bare[0].listingTitle, "Third Urban");
+  assert.equal(bare[0].ask, "", "no stored ask, and nothing is guessed");
+  assert.equal(bare[0].outcome, null);
+  assert.equal(bare[0].stale, true);
+
+  const asks = [{ ...LEAD().ask, postId: gone, senderPhone: "", originalText: null }];
+  const withAsk = run(DANA, { pairs: [], listings: [listing], asks, sent: rows });
+  assert.equal(withAsk[0].ask, "Looking to buy a 3-bed townhouse in Maraval, around TT$4.3m");
+
+  const at = NOW.toISOString();
+  const marked = run(DANA, {
+    pairs: [],
+    listings: [listing],
+    sent: rows,
+    statuses: [{ requestId: gone, listingKey: KEY, status: "contacted", by: DANA, at }],
+  });
+  assert.equal(marked[0].outcome, "contacted");
+  assert.equal(marked[0].by, DANA);
+  assert.equal(marked[0].at, at);
+  assert.equal(marked[0].stale, false);
+
+  assert.deepEqual(run(EVE, { pairs: [], listings: [listing], sent: rows }), []);
+  assert.deepEqual(run(OWNER, { pairs: [], listings: [listing], sent: rows }), []);
 });
 
 test("a listing whose CRM agent has no email is omitted, so every row names a holding agent", () => {
@@ -373,6 +409,98 @@ test("the GET returns that agent's sent alert with outcome fields, never another
 
   assert.equal(existsSync(join(root, "match-seen.jsonl")), false, "the GET does not write match-seen");
   assert.equal(new PeriskopeStore(root).matchStatuses().length, 1, "the GET does not add an outcome");
+});
+
+test("a sent alert with no current pair is still returned: sold listing, parked ask, or already marked; a listing gone from the CRM is omitted", async () => {
+  const root = storeRoot();
+  const sold = LISTING({ id: "2", title: "Sold house, Westmoorings", status: "sold", url: "https://1on1realtors.com/property/sold-house" });
+  const seam = fakeSeam([LISTING(), sold], [DANA_AGENT, EVE_AGENT]);
+  const ran = await automatchRun({ seam, root, areas: AREAS, now: NOW, env: ENV });
+  const activeKey = ran.result.pairs.find((p) => p.listing.agentId === 7)?.listingKey;
+  assert.ok(activeKey);
+  assert.equal(ran.result.pairs.some((p) => /Sold/.test(p.listing.title)), false, "a sold listing is not on Automatch");
+  const soldKey = ourListingKey(sold);
+  const store = new PeriskopeStore(root);
+  const sentAt = new Date(NOW.getTime() - HOUR).toISOString();
+  store.recordAutomatchAlertSent([
+    { requestId: REQUEST, listingKey: soldKey, at: sentAt, kind: "sent" },
+    { requestId: REQUEST, listingKey: "url:https://gone.example/x", at: sentAt, kind: "sent" },
+  ]);
+
+  const gone = await load(DANA, AUTH, { root, seam });
+  const alerts = (gone.body as { alerts: Record<string, unknown>[] }).alerts;
+  assert.equal(gone.status, 200);
+  assert.equal(alerts.length, 1, "the listing that left the CRM cannot name a holder, so that row is omitted");
+  assert.equal(alerts[0].holdingAgentEmail, DANA);
+  assert.equal(alerts[0].leadCardId, leadCardId(REQUEST, soldKey));
+  assert.equal(alerts[0].outcome, null);
+  assert.match(String(alerts[0].ask), /Looking to rent/);
+  assert.match(String(alerts[0].listingTitle), /Westmoorings/);
+  assert.doesNotMatch(JSON.stringify(gone.body), /18685550199|wa\.me|Test Group|gone\.example/i);
+
+  store.setKindOverride({ messageId: "msg-demand-1", status: "parked", by: "test", at: NOW.toISOString() });
+  store.recordAutomatchAlertSent([{ requestId: REQUEST, listingKey: activeKey, at: sentAt, kind: "sent" }]);
+  const parkedRun = await automatchRun({ seam, root, areas: AREAS, now: NOW, env: ENV });
+  assert.equal(parkedRun.result.pairs.length, 0, "the parked ask is not on Automatch");
+  const parked = await load(DANA, AUTH, { root, seam });
+  const parkedAlerts = (parked.body as { alerts: { leadCardId: string; ask: string; outcome: string | null }[] }).alerts;
+  assert.equal(parkedAlerts.length, 2);
+  assert.deepEqual(parkedAlerts.map((a) => a.leadCardId).sort(), [leadCardId(REQUEST, activeKey), leadCardId(REQUEST, soldKey)].sort());
+  assert.ok(parkedAlerts.every((a) => /Looking to rent/.test(a.ask)));
+  assert.ok(parkedAlerts.every((a) => a.outcome === null));
+
+  store.setMatchStatus({ requestId: REQUEST, listingKey: soldKey, status: "not-a-fit", by: DANA, at: NOW.toISOString(), reason: "wrong-area" });
+  const marked = await load(DANA, AUTH, { root, seam });
+  const soldRow = (marked.body as { alerts: { leadCardId: string; outcome: string; reason: string; stale: boolean }[] }).alerts.find((a) => a.leadCardId === leadCardId(REQUEST, soldKey));
+  assert.equal(soldRow?.outcome, "not-a-fit");
+  assert.equal(soldRow?.reason, "wrong-area");
+  assert.equal(soldRow?.stale, false);
+
+  assert.deepEqual((await load(EVE, AUTH, { root, seam })).body.alerts, []);
+  assert.deepEqual((await load(OWNER, AUTH, { root, seam })).body.alerts, [], "owner-all is never used");
+  assert.equal(existsSync(join(root, "match-seen.jsonl")), false);
+});
+
+test("holdingListingsOf and holdingAsksOf drop the phone and keep a parked ask and a sold listing", () => {
+  const sold = LISTING({ id: "2", status: "sold", url: "https://1on1realtors.com/property/sold-house", agentId: 7 });
+  const mapped = holdingListingsOf([sold, LISTING({ id: "3", agentId: 0 })], [DANA_AGENT]);
+  assert.equal(mapped[0].listingKey, ourListingKey(sold));
+  assert.equal(mapped[0].listing.agentId, 7);
+  assert.equal(mapped[1].listing.agentId, null, "unassigned stays nobody's");
+  const asks = holdingAsksOf([
+    {
+      id: "1",
+      tab: "demand",
+      kind: "demand",
+      senderPhone: "+18685550199",
+      senderName: "Test Renter",
+      firm: null,
+      category: "buyer_request",
+      chatId: "chat-test@g.us",
+      firstSentAt: NOW.toISOString(),
+      lastSentAt: NOW.toISOString(),
+      timesSeen: 1,
+      groups: ["Test Group A"],
+      messageIds: ["msg-demand-1", "msg-demand-1b"],
+      area: "Westmoorings",
+      development: null,
+      price: 9000,
+      currency: "TTD",
+      beds: 2,
+      baths: 1,
+      type: "apartment",
+      listingType: "rent",
+      intent: "rent",
+      propertyClass: null,
+      notes: null,
+      originalText: "call +18685550199",
+      status: "parked",
+    },
+  ]);
+  assert.equal(asks.length, 2);
+  assert.ok(asks.every((a) => a.senderPhone === "" && a.originalText === null));
+  assert.deepEqual(asks.map((a) => a.postId).sort(), [requestIdOf("msg-demand-1"), requestIdOf("msg-demand-1b")].sort());
+  assert.doesNotMatch(JSON.stringify(asks), /18685550199|Test Group/);
 });
 
 test("an owner who is also the holding agent still only sees that agent's sent alerts", async () => {
