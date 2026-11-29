@@ -109,6 +109,8 @@ export const GATE_OPEN_PATHS = new Set([
   "/api/realty/automatch-vendor",
   // The CRM's bad-match reports (realty/node/flag-match.ts), checked by the same bearer token (BOPS_AUTOMATCH_TOKEN) and nothing else.
   "/api/realty/learn/flag-match",
+  // The CRM's Recent Discussions read of Auto-Match alerts this agent holds (realty/node/holding-agent-alerts.ts), checked by the same bearer token. Never the owner-all view.
+  "/api/realty/holding-agent-alerts",
 ]);
 
 /** Where staff land after sign-in: the desk. */
