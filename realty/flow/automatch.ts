@@ -1,6 +1,6 @@
 import type { AreaKnowledgeIndex } from "./area-knowledge.ts";
-import { areaKey, parseRegion, type AreaResolver } from "./areas.ts";
-import { isCentralAreaGroup } from "../extract.ts";
+import { areaKey, parseRegion, type AreaMatch, type AreaResolver } from "./areas.ts";
+import { areasForMatch, isCentralAreaGroup } from "../extract.ts";
 import { sameDemandAsk, type AskFacts } from "./ask-match.ts";
 import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
@@ -203,13 +203,22 @@ export async function automatchPairs(asks: readonly AutomatchAsk[], listings: re
   const out: AutomatchPair[] = [];
   const onceById = [...new Map(listings.map((l) => [l.id, l] as const)).values()];
   const seenAsk = new Set<string>();
+  const work: { ask: AutomatchAsk; area: string; fits: Listing[] }[] = [];
   for (const ask of asks) {
     if (!ask.area || seenAsk.has(ask.id)) continue;
     seenAsk.add(ask.id);
     const r = requestOf(ask);
     const fits = onceById.filter((l) => fitsOurListing(r, l));
-    if (!fits.length) continue;
-    const ctx = await ourAreaContext(ask.area, fits, areas, knowledge);
+    if (fits.length) work.push({ ask, area: ask.area, fits });
+  }
+  // The names ourAreaContext will resolve, looked up first a few at a time: a cold resolver was one network call after another.
+  const shared = onceEach(areas);
+  await resolveAll(shared, work.flatMap(({ area, fits }) => {
+    const plan = areasForMatch(area);
+    return [...plan.same, ...plan.nearby, ...fits.map((l) => l.area).filter(Boolean)];
+  }));
+  for (const { ask, area, fits } of work) {
+    const ctx = await ourAreaContext(area, fits, shared, knowledge);
     for (const l of fits) {
       const rel = ourAreaRelation(ctx, l);
       if (!rel) continue;
@@ -219,6 +228,34 @@ export async function automatchPairs(asks: readonly AutomatchAsk[], listings: re
     }
   }
   return sortPairs(out);
+}
+
+/** Area lookups at once while warming a run's names (resolveAll). The market's resolve_area is a stateless call per name. */
+export const AREA_LOOKUPS_AT_ONCE = 6;
+
+/** The resolver for one run: each name's resolve is asked once and shared (a failure stays a failure for the run). lookup passes through. */
+function onceEach(areas: AreaResolver): AreaResolver {
+  const resolved = new Map<string, Promise<AreaMatch | null>>();
+  return {
+    lookup: (text) => areas.lookup(text),
+    resolve: (text) => {
+      let p = resolved.get(text);
+      if (!p) {
+        p = areas.resolve(text);
+        resolved.set(text, p);
+      }
+      return p;
+    },
+  };
+}
+
+/** Resolves each distinct name, at most AREA_LOOKUPS_AT_ONCE at a time. Never throws: a failed name fails again where it's used (refFor reads that as unmapped). */
+async function resolveAll(areas: AreaResolver, names: readonly string[]): Promise<void> {
+  const queue = [...new Set(names)];
+  const worker = async () => {
+    for (let name = queue.shift(); name !== undefined; name = queue.shift()) await areas.resolve(name).catch(() => null);
+  };
+  await Promise.all(Array.from({ length: Math.min(AREA_LOOKUPS_AT_ONCE, queue.length) }, worker));
 }
 
 /**
