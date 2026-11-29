@@ -102,7 +102,23 @@ export type LeadCardView = {
   follow: FollowUp | null;
 };
 
-export type LeadsView = { cards: LeadCardView[]; /** Cards hidden as not a fit or closed (0 when "Show hidden" is on). */ hidden: number };
+export type LeadsView = {
+  cards: LeadCardView[];
+  /** Cards hidden as not a fit or closed (0 when "Show hidden" is on). */
+  hidden: number;
+  /** Alerted cards with no outcome, among the cards this viewer may see. Counted even when the Needs attention filter is off. */
+  attention: number;
+};
+
+/** Keys of Auto-Match alerts that were actually sent (kind "sent"), as `requestId|listingKey`. */
+export function sentAlertKeys(rows: readonly { requestId: string; listingKey: string; kind: string }[]): Set<string> {
+  return new Set(rows.filter((r) => r.kind === "sent").map((r) => `${r.requestId}|${r.listingKey}`));
+}
+
+/** Needs attention: the alert for this pair went out, and nobody has marked an outcome. */
+export function needsAttentionOf(requestId: string, listingKey: string, follow: FollowUp | null, alerted: ReadonlySet<string>): boolean {
+  return follow == null && alerted.has(`${requestId}|${listingKey}`);
+}
 
 /* ---------------- Words ---------------- */
 
@@ -276,14 +292,26 @@ export function canSeeLead(me: { owner: boolean; agentId: number | null }, listi
 
 /**
  * The cards this viewer may see, best first (the rows' order). A card is a STRONG row with a request id. A card that is not
- * a fit or closed is hidden unless showHidden, and counted in `hidden`.
+ * a fit or closed is hidden unless showHidden, and counted in `hidden`. `attention` keeps only alerted cards with no outcome
+ * (needsAttentionOf). The Stale label is unchanged.
  */
 export function leadsView(
   rows: readonly LeadInput[],
-  o: { owner: boolean; agentId: number | null; statuses: readonly StatusRow[]; firstSeen: readonly MatchSeenRow[]; now: Date; showHidden?: boolean },
+  o: {
+    owner: boolean;
+    agentId: number | null;
+    statuses: readonly StatusRow[];
+    firstSeen: readonly MatchSeenRow[];
+    now: Date;
+    showHidden?: boolean;
+    attention?: boolean;
+    alerted?: ReadonlySet<string>;
+  },
 ): LeadsView {
   const cards: LeadCardView[] = [];
   let hidden = 0;
+  let attention = 0;
+  const alerted = o.alerted ?? new Set<string>();
   const followsByRequest = new Map<string, Record<string, FollowUp>>();
   for (const r of rows) {
     if (bandOf(r.score) !== "strong" || !r.ask.postId) continue;
@@ -291,6 +319,8 @@ export function leadsView(
     const requestId = r.ask.postId;
     if (!followsByRequest.has(requestId)) followsByRequest.set(requestId, followUpsOf(o.statuses, requestId));
     const follow = followsByRequest.get(requestId)?.[r.listingKey] ?? null;
+    if (needsAttentionOf(requestId, r.listingKey, follow, alerted)) attention += 1;
+    if (o.attention && !needsAttentionOf(requestId, r.listingKey, follow, alerted)) continue;
     if (isHidden(follow ?? undefined) && !o.showHidden) {
       hidden += 1;
       continue;
@@ -313,5 +343,5 @@ export function leadsView(
       follow,
     });
   }
-  return { cards, hidden };
+  return { cards, hidden, attention };
 }

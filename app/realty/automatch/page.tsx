@@ -29,7 +29,8 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
   const { email } = await viewer();
   const raw = await searchParams;
   const showHidden = (Array.isArray(raw.hidden) ? raw.hidden[0] : raw.hidden) === "1";
-  const view = await staffAutomatchWithLeads({ email, showHidden, agentFilter: firstParam(raw, "agent") });
+  const attention = firstParam(raw, "attention") === "1";
+  const view = await staffAutomatchWithLeads({ email, showHidden, attention, agentFilter: firstParam(raw, "agent") });
   if (!("pairs" in view)) {
     return (
       <main className="mx-auto w-full max-w-6xl px-5 py-10">
@@ -115,7 +116,14 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
             : "Strong matches (75 and above) on the listings you hold: who asked, the listing, a suggested message, and the outcome buttons."}
         </p>
         <div className="mt-4">
-          <LeadCards view={leadView} owner={view.owner} showHidden={showHidden} toggleHref={hiddenToggle} />
+          <LeadCards
+            view={leadView}
+            owner={view.owner}
+            showHidden={showHidden}
+            toggleHref={hiddenToggle}
+            attention={attention}
+            attentionHref={hrefWithParams("/realty/automatch", raw, { attention: attention ? undefined : "1", page: undefined, leadsPage: undefined })}
+          />
           {leadWindow.total ? <PaginationBar path="/realty/automatch" raw={raw} window={leadWindow} param="leadsPage" /> : null}
         </div>
       </section>

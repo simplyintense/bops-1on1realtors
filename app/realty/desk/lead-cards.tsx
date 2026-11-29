@@ -4,6 +4,7 @@ import { REASON_LABEL } from "@/realty/flow/match-status.ts";
 import { dateAst } from "@/realty/node/group-posts.ts";
 import { Notice } from "../notice";
 import { FollowUpButtons } from "./follow-up-buttons";
+import { OpenWhatsApp } from "./open-whatsapp";
 import { NotALeadButton } from "./not-a-lead-button";
 import { leadLabel } from "./copy";
 
@@ -11,15 +12,33 @@ import { leadLabel } from "./copy";
  * Automatch lead cards (realty/flow/automatch-leads.ts): one per strong match (75 and above) that this person may see. Shared by
  * the desk (an agent's own listings, or every card for an owner) and /realty/automatch. Each card carries the ask, who asked (name,
  * firm and number as the store has them), why it fits, the 1on1 listing, a suggested opening message from Miles, an "Open in
- * WhatsApp" link (a plain anchor, opened in the agent's own browser; nothing is sent from here), and the outcome buttons (saved to
- * Bops's own record only), with an optional reason and note once an outcome is set. A card with no outcome two hours after its
- * match is labelled Stale.
+ * WhatsApp" link (a plain wa.me anchor, opened in the agent's own browser; nothing is sent from here). When the pair has no
+ * outcome yet, opening WhatsApp then asks the agent to confirm they sent it or mark Not a fit; the open itself does not record
+ * Contacted. Outcome buttons are saved to Bops's own record only, with an optional reason and note once an outcome is set. A
+ * card with no outcome two hours after its match is labelled Stale. "Needs attention" keeps only cards whose Auto-Match alert
+ * went out and that still have no outcome. The Stale label is unchanged.
  *
  * Each card has an id (leadCardId), so a link to /realty/desk#<id> (the admin digest's feedback links) opens the page at that card:
  * the browser scrolls to it natively, and scroll-margin keeps it clear of the top bar.
  */
 
-export function LeadCards({ view, owner, showHidden, toggleHref, error }: { view: LeadsView | null; owner: boolean; showHidden: boolean; toggleHref: string; error?: string }) {
+export function LeadCards({
+  view,
+  owner,
+  showHidden,
+  toggleHref,
+  attention,
+  attentionHref,
+  error,
+}: {
+  view: LeadsView | null;
+  owner: boolean;
+  showHidden: boolean;
+  toggleHref: string;
+  attention: boolean;
+  attentionHref: string;
+  error?: string;
+}) {
   if (!view) return <Notice tone="error">{error ?? "Lead cards couldn't load right now. The rest of the page still works."}</Notice>;
   return (
     <div className="grid gap-3">
@@ -27,6 +46,10 @@ export function LeadCards({ view, owner, showHidden, toggleHref, error }: { view
         {showHidden ? "Showing cards marked not a fit or closed. " : view.hidden ? `${view.hidden} marked not a fit or closed are hidden. ` : ""}
         <a href={toggleHref} className="rt-link">
           {showHidden ? "Hide them" : "Show hidden"}
+        </a>
+        {" · "}
+        <a href={attentionHref} className="rt-link" aria-pressed={attention}>
+          {attention ? "Show all leads" : view.attention ? `Needs attention (${view.attention})` : "Needs attention"}
         </a>
       </p>
       {view.cards.length ? (
@@ -36,7 +59,7 @@ export function LeadCards({ view, owner, showHidden, toggleHref, error }: { view
           ))}
         </ol>
       ) : (
-        <Notice>No lead cards right now.</Notice>
+        <Notice>{attention ? "No alerted matches waiting for a mark." : "No lead cards right now."}</Notice>
       )}
     </div>
   );
@@ -86,9 +109,7 @@ function LeadCard({ c, owner }: { c: LeadCardView; owner: boolean }) {
             </a>
           ) : null}
           {c.waUrl ? (
-            <a href={c.waUrl} target="_blank" rel="noopener" className="rt-link">
-              Open in WhatsApp
-            </a>
+            <OpenWhatsApp requestId={c.requestId} listingKey={c.listingKey} waUrl={c.waUrl} hasFollow={c.follow != null} />
           ) : (
             <span className="rt-muted">No usable WhatsApp number on this ask, so there&apos;s no link.</span>
           )}

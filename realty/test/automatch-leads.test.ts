@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { GATE_COOKIE, gateConfig, makeSession } from "../../lib/gate.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { matchedAt, isStale, LEAD_STALE_MS, leadCardId, leadMessage, leadsView, canSeeLead, firstNameOf, isCompanyName, waUrlFor, askLine, type LeadInput, type MatchSeenRow } from "../flow/automatch-leads.ts";
+import { matchedAt, isStale, LEAD_STALE_MS, leadCardId, leadMessage, leadsView, canSeeLead, firstNameOf, isCompanyName, waUrlFor, askLine, needsAttentionOf, sentAlertKeys, type LeadInput, type MatchSeenRow } from "../flow/automatch-leads.ts";
 import { shortListingTitle, listingTypeWord } from "../flow/listing-title.ts";
 import { applyStatus, isHidden, MATCH_STATUSES, parseStatusPost, STATUS_LABEL, type StatusRow } from "../flow/match-status.ts";
 import type { CrmSeam, SeamAgent } from "../flow/crm-seam.ts";
@@ -379,6 +379,41 @@ test("the card carries the stale label from the rule; the clock is the later of 
   assert.equal(recentAsk.cards[0].matchedAt, LEAD().ask.lastSeenAt, "a fresher ask than its first sighting counts from its last seen");
 });
 
+test("needs attention is an alert that was sent and still has no outcome; Stale is unchanged; the count stays when the filter is off", () => {
+  const other = "url:https://x.example/b";
+  const rows = [LEAD(), LEAD({ listingKey: other, listing: { ...LEAD().listing, url: "https://x.example/b", title: "B" } })];
+  const alerted = sentAlertKeys([
+    { requestId: RID, listingKey: KEY, kind: "sent" },
+    { requestId: RID, listingKey: other, kind: "suppressed" },
+  ]);
+  assert.deepEqual([...alerted], [`${RID}|${KEY}`]);
+  assert.equal(needsAttentionOf(RID, KEY, null, alerted), true);
+  assert.equal(needsAttentionOf(RID, other, null, alerted), false, "a suppressed alert is not attention");
+  const contacted = { status: "contacted" as const, by: DANA, at: NOW.toISOString() };
+  assert.equal(needsAttentionOf(RID, KEY, contacted, alerted), false);
+
+  const base = { owner: true, agentId: null, statuses: [] as StatusRow[], firstSeen: [], now: NOW, alerted };
+  const all = leadsView(rows, base);
+  assert.equal(all.cards.length, 2);
+  assert.equal(all.attention, 1);
+  const filtered = leadsView(rows, { ...base, attention: true });
+  assert.deepEqual(filtered.cards.map((c) => c.listingKey), [KEY]);
+  assert.equal(filtered.attention, 1);
+  assert.equal(filtered.cards[0].stale, false, "a fresh match is not Stale just because it needs attention");
+
+  const marked = leadsView(rows, {
+    ...base,
+    attention: true,
+    statuses: [{ requestId: RID, listingKey: KEY, status: "contacted", by: DANA, at: NOW.toISOString() }],
+  });
+  assert.equal(marked.cards.length, 0);
+  assert.equal(marked.attention, 0);
+
+  const none = leadsView(rows, { owner: true, agentId: null, statuses: [], firstSeen: [], now: NOW, attention: true });
+  assert.equal(none.cards.length, 0);
+  assert.equal(none.attention, 0);
+});
+
 test("the card's wa link is null when the ask has no usable number", () => {
   const v = leadsView([LEAD({}, { senderPhone: "" })], { owner: true, agentId: null, statuses: [], firstSeen: [], now: NOW });
   assert.equal(v.cards[0].waUrl, null);
@@ -546,6 +581,27 @@ test("the route still refuses what isn't on the desk or in an Automatch lead", a
   const root = storeRoot();
   const seam = fakeSeam([LISTING()], [DANA_AGENT]);
   assert.equal((await route({ requestId: "ffffffffffffffffffffffff", listingKey: KEY, status: "contacted" }, OWNER, root, seam)).status, 404);
+});
+
+test("opening WhatsApp does not record a status; only Yes I sent it or Not a fit POSTs, and only when there is no follow yet", () => {
+  const src = readFileSync(new URL("../../app/realty/desk/open-whatsapp.tsx", import.meta.url), "utf8");
+  assert.match(src, /Did you send it\?/);
+  assert.match(src, /Yes, I sent it/);
+  assert.match(src, /Not a fit/);
+  assert.match(src, /Not yet/);
+  assert.match(src, /hasFollow/);
+  assert.match(src, /save\("contacted"\)/);
+  assert.match(src, /save\("not-a-fit"\)/);
+  assert.doesNotMatch(src, /onClick=\{[^}]*fetch/);
+  assert.match(src, /onClick=\{\(\) => setAsk\(true\)\}/);
+  assert.doesNotMatch(src, /FEEDBACK_REASONS|reason:/);
+  const cards = readFileSync(new URL("../../app/realty/desk/lead-cards.tsx", import.meta.url), "utf8");
+  assert.match(cards, /OpenWhatsApp/);
+  assert.match(cards, /hasFollow=\{c\.follow != null\}/);
+  assert.match(cards, /Needs attention/);
+  assert.match(cards, /No alerted matches waiting for a mark/);
+  const recs = readFileSync(new URL("../../app/realty/desk/recommendations-panel.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(recs, /OpenWhatsApp|Did you send it/);
 });
 
 test("nothing new calls fetch: the lead code is read and checked, and the route runs with fetch refused", async () => {

@@ -56,10 +56,12 @@ export async function loadDailySummary(o: AutomatchOpts & { test?: boolean } = {
   const root = o.root ?? periskopeRoot(env);
   const now = o.now ?? new Date();
   const { result, agents } = await automatchRun({ ...o, env, root, now });
-  const sent = new PeriskopeStore(root).automatchAlertSentRows();
+  const store = new PeriskopeStore(root);
+  const sent = store.automatchAlertSentRows();
   const sources = sourcesOf(result.pairs, agents, officeEmail(env));
   const items = enrichSummaryItems(sent, sources, now);
-  return dailySummaryFromEnv(items, env, now, { test: o.test });
+  const statuses = store.matchStatuses();
+  return dailySummaryFromEnv(items, env, now, { test: o.test, statuses });
 }
 
 export type DailySummarySendResult =

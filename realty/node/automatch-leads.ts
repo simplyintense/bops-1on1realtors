@@ -1,5 +1,5 @@
 import { ownerAllowed } from "../../lib/gate.ts";
-import { leadsView, type LeadsView } from "../flow/automatch-leads.ts";
+import { leadsView, sentAlertKeys, type LeadsView } from "../flow/automatch-leads.ts";
 import { agentIdOf } from "../flow/automatch-scope.ts";
 import { runtimeEnv } from "../flow/env.ts";
 import { bandOf } from "../flow/automatch.ts";
@@ -19,7 +19,7 @@ import { PeriskopeStore } from "./periskope-store.ts";
  * nothing is written to the CRM, and nothing calls out beyond the read-only Automatch matching.
  */
 
-export type LeadOptions = StaffOptions & { showHidden?: boolean };
+export type LeadOptions = StaffOptions & { showHidden?: boolean; attention?: boolean };
 
 /**
  * The cards this signed-in person may see. Records first sight of every strong pair (for anyone who looks, so the stale clock
@@ -57,6 +57,8 @@ async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean 
     firstSeen: store.matchSeenRows(),
     now,
     showHidden: o.showHidden,
+    attention: o.attention,
+    alerted: sentAlertKeys(store.automatchAlertSentRows()),
   });
   return { owner, ...view, leads };
 }
