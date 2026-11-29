@@ -4,8 +4,8 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MemoryAreaResolver } from "../flow/areas.ts";
-import { askOf, automatchPairs, bandOf, scorePair, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
+import { MemoryAreaResolver, type AreaResolver } from "../flow/areas.ts";
+import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, scorePair, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
 import { CRM_NOT_CONNECTED_TEXT, CRM_UNREACHABLE_TEXT, liveCrmSeam, NOT_CONNECTED, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { matchOurListings, type LiveRequest } from "../flow/live-match.ts";
 import type { Listing } from "../flow/source.ts";
@@ -587,4 +587,30 @@ test("two places in one region give one region suggestion; a USD budget is label
   assert.deepEqual(s?.find((x) => x.id === "expand-region-central")?.patch, { location: ["Chaguanas", "Couva", "Central"] });
   assert.equal(s?.find((x) => x.id === "widen-budget")?.description, "Look up to US$575k instead of US$500k.");
   assert.doesNotMatch(JSON.stringify(s), /periskope|bops/i);
+});
+
+test("area lookups: each name is resolved once, a few at a time, and the pairs are the same as with an instant resolver", async () => {
+  const names = ["Westmoorings", "Glencoe", "Diego Martin", "Chaguanas"];
+  const listings = names.flatMap((area, i) => [LISTING({ id: `l${i}`, area, title: `Flat, ${area}` }), LISTING({ id: `m${i}`, area, title: `Other flat, ${area}`, price: 8500 })]);
+  const asks = names.map((area, i) => ASK({ id: `a${i}`, area }));
+  let inFlight = 0;
+  let peak = 0;
+  const calls = new Map<string, number>();
+  const slow: AreaResolver = {
+    lookup: (text) => AREAS.lookup(text),
+    resolve: async (text) => {
+      calls.set(text, (calls.get(text) ?? 0) + 1);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight -= 1;
+      return AREAS.resolve(text);
+    },
+  };
+  const got = await automatchPairs(asks, listings, slow, NOW);
+  const want = await automatchPairs(asks, listings, AREAS, NOW);
+  assert.deepEqual(got.map((p) => [p.ask.id, p.listing.id, p.score]), want.map((p) => [p.ask.id, p.listing.id, p.score]));
+  assert.ok(got.length > 0);
+  assert.ok([...calls.values()].every((n) => n === 1), "each name once");
+  assert.ok(peak > 1 && peak <= AREA_LOOKUPS_AT_ONCE, `peak ${peak}`);
 });
