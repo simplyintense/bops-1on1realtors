@@ -41,6 +41,7 @@ export type CrmIcon =
   | "Newspaper"
   | "Bell"
   | "GraduationCap"
+  | "Scale"
   | "Bot";
 
 export type CrmItem = { readonly label: string; readonly to: string; readonly icon: CrmIcon; readonly roles: readonly CrmRole[] };
@@ -136,10 +137,10 @@ export const CRM_BACK_TO_SITE: CrmItem = { label: "Back to Site", to: "/", icon:
 export const AI_DESK_GROUP = { label: "AI Desk", icon: "Sparkles" } as const;
 
 /** One link in the AI Desk group: a local page of this desk (same tab, same origin). */
-export type DeskLink = { readonly label: string; readonly href: string; readonly icon: CrmIcon };
+export type DeskLink = { readonly label: string; readonly href: string; readonly icon: CrmIcon; readonly ownerOnly?: boolean };
 
 /**
- * The AI Desk group's links, in the sidebar's order. These are the desk's pages (staff-pages.ts lists the same eight, in the same
+ * The AI Desk group's links, in the sidebar's order. These are the desk's pages (staff-pages.ts lists the same pages, in the same
  * order, for the top nav and the tour). The active one is decided by isCurrentPage.
  */
 export const DESK_LINKS: readonly DeskLink[] = [
@@ -147,6 +148,7 @@ export const DESK_LINKS: readonly DeskLink[] = [
   { label: "Message Search (WA)", href: "/realty/search", icon: "Search" },
   { label: "Online search", href: "/realty/market", icon: "Globe" },
   { label: "Automatch", href: "/realty/automatch", icon: "GitCompareArrows" },
+  { label: "How it scores", href: "/realty/automatch/how-it-scores", icon: "Scale", ownerOnly: true },
   { label: "All posts", href: "/realty/posts", icon: "FileText" },
   { label: "Digest", href: "/realty/digest", icon: "Newspaper" },
   { label: "Auto-Match Alert", href: "/realty/alerts", icon: "Bell" },
@@ -155,6 +157,12 @@ export const DESK_LINKS: readonly DeskLink[] = [
 
 /** Logout: the desk's gate sign-out (clears the bops_gate cookie). Labelled Logout, as in the CRM. */
 export const LOGOUT = { label: "Logout", href: "/api/gate/logout", icon: "LogOut" } as const;
+
+
+/** The AI Desk links this viewer may see. "How it scores" is owner-only. */
+export function visibleDeskLinks(owner: boolean): readonly DeskLink[] {
+  return DESK_LINKS.filter((l) => owner || !l.ownerOnly);
+}
 
 /** The desk links the sidebar shows (the AI Desk group). The guided tour's nav steps use this list: a page with no sidebar link has no nav step. */
 export const SIDEBAR_DESK_HREFS: readonly string[] = DESK_LINKS.map((l) => l.href);
@@ -196,6 +204,7 @@ const POST_PAGE = /^\/realty\/posts\/[A-Za-z0-9_-]+$/;
 export function isCurrentPage(href: string, pathname: string): boolean {
   if (href === "/") return pathname === "/";
   if (href === "/realty/posts") return pathname === href;
+  if (href === "/realty/automatch") return pathname === href;
   if (href === "/realty/search") return pathname === href || pathname.startsWith(`${href}/`) || POST_PAGE.test(pathname);
   return pathname === href || pathname.startsWith(`${href}/`);
 }

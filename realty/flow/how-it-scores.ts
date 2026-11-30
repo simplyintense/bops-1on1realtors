@@ -1,0 +1,268 @@
+import { AREAS, DEVELOPMENTS, findBudget, findInterest, type Budget } from "../extract.ts";
+import { NEARBY_WRONG_AREA_POINTS } from "./agent-feedback.ts";
+import {
+  AREA_IN_REGION,
+  FAIR,
+  RECENCY_TIERS,
+  STRONG,
+  WEIGHT,
+  bandOf,
+  scorePair,
+  type AutomatchAsk,
+  type Band,
+  type Scored,
+} from "./automatch.ts";
+import { FURNISHING_LABELS, FURNISHING_MISMATCH_PENALTY, furnishingMismatchPenalty, type FurnishKind } from "./furnishing.ts";
+import { PRICE_BAND } from "./live-match.ts";
+import type { Listing } from "./source.ts";
+
+/**
+ * The Auto-Match "How it scores" guide: every figure is taken from the live scoring constants
+ * (WEIGHT, STRONG, FAIR, AREA_IN_REGION, RECENCY_TIERS, PRICE_BAND, the furnishing penalties,
+ * and NEARBY_WRONG_AREA_POINTS). The worked examples call scorePair. Portable: no node:*, no next.
+ */
+
+export type ScoreFactor = {
+  id: "area" | "price" | "beds" | "saleRent" | "kind" | "recency";
+  label: string;
+  points: number;
+  detail: string;
+};
+
+export type GlossaryEntry = { term: string; meaning: string };
+
+export type WorkedExample = {
+  id: string;
+  title: string;
+  ask: string;
+  listing: string;
+  result: Scored;
+  band: Band | null;
+};
+
+export type HowItScoresGuide = {
+  strong: number;
+  fair: number;
+  factors: readonly ScoreFactor[];
+  maxPoints: number;
+  priceBandPercent: number;
+  nearbyPoints: number;
+  regionPoints: number;
+  extraBedPoints: number;
+  furnishing: {
+    labels: typeof FURNISHING_LABELS;
+    hardMismatch: number;
+    ffeVsFf: number;
+    ffEqualsFfe: boolean;
+  };
+  recency: readonly { maxDays: number; points: number }[];
+  noPenalty: readonly string[];
+  teachAndFeedback: readonly string[];
+  nearbyWrongAreaPoints: number;
+  glossary: readonly GlossaryEntry[];
+  examples: readonly WorkedExample[];
+};
+
+const nearbyPoints = WEIGHT.area / 2;
+/** Live deductions, from the real penalty function (so a 0 FF↔FFE rule does not need its own constant). */
+const hardMismatch: number = furnishingMismatchPenalty("rent", "FF", "UF").points;
+const ffeVsFf: number = furnishingMismatchPenalty("rent", "FFE", "FF").points;
+const ffVsFfe: number = furnishingMismatchPenalty("rent", "FF", "FFE").points;
+const extraBedPoints = WEIGHT.beds / 2;
+const priceBandPercent = Math.round(PRICE_BAND * 100);
+
+function pointsWord(n: number): string {
+  return n === 1 ? "1 point" : `${n} points`;
+}
+
+function recencyDetail(): string {
+  const parts = RECENCY_TIERS.map(([maxDays, points], i) => {
+    const from = i === 0 ? 0 : (RECENCY_TIERS[i - 1]?.[0] ?? 0) + 1;
+    if (i === 0) return `${pointsWord(points)} if posted in the last ${maxDays} days`;
+    return `${pointsWord(points)} up to ${maxDays} days`;
+  });
+  return `${parts.join("; ")}. Older than ${RECENCY_TIERS[RECENCY_TIERS.length - 1]?.[0]} days, or with no posted date, scores 0.`;
+}
+
+function furnishingNoPenaltyLine(): string {
+  if (ffeVsFf === 0) {
+    return "FF and FFE are treated as the same: no penalty either way. Semi-furnished (SF), flexible wording such as “FF or SF”, posts that do not say, and sales get no furnishing penalty.";
+  }
+  return `An FFE listing fully meets an FF request (no penalty). An FFE request against a plain FF listing loses ${pointsWord(ffeVsFf)}. Semi-furnished (SF), flexible wording such as “FF or SF”, posts that do not say, and sales get no furnishing penalty.`;
+}
+
+export function scoreFactors(): ScoreFactor[] {
+  return [
+    {
+      id: "area",
+      label: "Area",
+      points: WEIGHT.area,
+      detail: `Same named place: ${pointsWord(WEIGHT.area)}. A region named as the area (for example “North West”): ${pointsWord(AREA_IN_REGION)}. Nearby: ${pointsWord(nearbyPoints)}. Area not checked: 0.`,
+    },
+    {
+      id: "price",
+      label: "Budget",
+      points: WEIGHT.price,
+      detail: `The listing at or under the budget (or anywhere inside a range) scores ${pointsWord(WEIGHT.price)}. The score falls in a straight line to 0 once the price is ${priceBandPercent}% past the edge. A missing price or budget, or a floor with no ceiling, scores 0. A bare $ is TT dollars; amounts marked US or USD are US dollars. Money is compared in TT dollars.`,
+    },
+    {
+      id: "beds",
+      label: "Bedrooms",
+      points: WEIGHT.beds,
+      detail: `Any bedroom count in the asked range (or the exact figure) scores ${pointsWord(WEIGHT.beds)}. One more bedroom than the most asked: ${pointsWord(extraBedPoints)}. Fewer than asked, or more than one extra, or missing beds: 0.`,
+    },
+    {
+      id: "saleRent",
+      label: "Sale or rent",
+      points: WEIGHT.saleRent,
+      detail: `Sale versus rent must already agree for a pair to be considered, so this is ${pointsWord(WEIGHT.saleRent)} on every shown match.`,
+    },
+    {
+      id: "kind",
+      label: "Property type",
+      points: WEIGHT.kind,
+      detail: `The kind of place agrees, or the request does not name a type: ${pointsWord(WEIGHT.kind)}. A mismatch scores 0. “TH” is read as townhouse.`,
+    },
+    {
+      id: "recency",
+      label: "How recent the request is",
+      points: RECENCY_TIERS[0]?.[1] ?? 0,
+      detail: recencyDetail(),
+    },
+  ];
+}
+
+export function scoringGlossary(): GlossaryEntry[] {
+  const out: GlossaryEntry[] = [
+    { term: "FF", meaning: "Fully furnished (also written F/F)." },
+    { term: "FFE / F/F/E", meaning: "Fully furnished and equipped." },
+    { term: "SF", meaning: "Semi-furnished. “SF” after a number (for example 1000 sf) is square feet, not furnishing." },
+    { term: "UF", meaning: "Unfurnished." },
+    { term: "TH", meaning: "Townhouse." },
+    { term: "7k", meaning: "7,000. A number with k is thousands; m is millions." },
+    { term: "Bare $", meaning: "TT dollars, unless the amount is marked US or USD." },
+  ];
+  if (AREAS.some((a) => a === "POS")) out.push({ term: "POS", meaning: "Port of Spain (also written P.O.S.)." });
+  const owp = DEVELOPMENTS.find((d) => d.aliases.some((a) => a === "OWP"));
+  if (owp) out.push({ term: "OWP", meaning: `${owp.name}${owp.parent ? `, in ${owp.parent}` : ""}.` });
+  if (AREAS.some((a) => a === "Diego")) out.push({ term: "Diego", meaning: "Diego Martin." });
+  out.push({ term: "usual west", meaning: "The west Trinidad band (North West), as are “early west” and “the west”." });
+  return out;
+}
+
+const EXAMPLE_NOW = new Date("2026-11-30T16:00:00.000-04:00");
+
+function sampleAsk(over: Partial<AutomatchAsk> = {}): Omit<AutomatchAsk, "id"> {
+  return {
+    area: "Westmoorings",
+    beds: 2,
+    budget: 9000,
+    currency: "TTD",
+    type: "apartment",
+    listingType: "rent",
+    furnishing: "FF",
+    lastSeenAt: EXAMPLE_NOW.toISOString(),
+    ...over,
+  };
+}
+
+function sampleListing(over: Partial<Listing> = {}): Listing {
+  return {
+    id: "how-it-scores-1",
+    title: "2 bed apartment, Westmoorings",
+    listingType: "rent",
+    area: "Westmoorings",
+    price: 8500,
+    currency: "TTD",
+    beds: 2,
+    baths: 1,
+    agentId: 1,
+    status: "active",
+    url: "https://1on1realtors.com/property/example-westmoorings",
+    furnishing: "FF",
+    ...over,
+  };
+}
+
+export function workedExamples(): WorkedExample[] {
+  const now = EXAMPLE_NOW;
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
+  const perfect = scorePair(sampleAsk(), sampleListing(), { areaRelation: "same", now });
+  const mismatch = scorePair(sampleAsk({ lastSeenAt: daysAgo(40) }), sampleListing({ id: "how-it-scores-2", title: "2 bed apartment, Glencoe", area: "Glencoe", furnishing: "UF" }), {
+    areaRelation: "nearby",
+    now,
+    driveMinutes: 10,
+  });
+  return [
+    {
+      id: "same-ff",
+      title: "A close rental match",
+      ask: "2 bed apartment in Westmoorings, budget TT$9,000, fully furnished, posted today.",
+      listing: "2 bed apartment in Westmoorings, listed at TT$8,500, fully furnished.",
+      result: perfect,
+      band: bandOf(perfect.score),
+    },
+    {
+      id: "nearby-uf",
+      title: "Nearby, with a furnishing mismatch",
+      ask: "2 bed apartment in Westmoorings, budget TT$9,000, fully furnished, posted 40 days ago.",
+      listing: "2 bed apartment in Glencoe (nearby), listed at TT$8,500, unfurnished.",
+      result: mismatch,
+      band: bandOf(mismatch.score),
+    },
+  ];
+}
+
+export function howItScoresGuide(): HowItScoresGuide {
+  const factors = scoreFactors();
+  return {
+    strong: STRONG,
+    fair: FAIR,
+    factors,
+    maxPoints: factors.reduce((n, f) => n + f.points, 0),
+    priceBandPercent,
+    nearbyPoints,
+    regionPoints: AREA_IN_REGION,
+    extraBedPoints,
+    furnishing: {
+      labels: FURNISHING_LABELS,
+      hardMismatch,
+      ffeVsFf,
+      ffEqualsFfe: ffeVsFf === 0 && ffVsFfe === 0,
+    },
+    recency: RECENCY_TIERS.map(([maxDays, points]) => ({ maxDays, points })),
+    noPenalty: [
+      furnishingNoPenaltyLine(),
+      "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty.",
+      "A request that does not name a property type still gets the type points.",
+    ],
+    teachAndFeedback: [
+      "Places and nearby pairs taught on the Teach page are used when Auto-Match decides whether a listing is in the same area or nearby, including a taught drive time on a nearby pair.",
+      `If an agent marks a match “not a fit” because the area is wrong, later nearby pairs of those two areas drop from ${pointsWord(nearbyPoints)} to ${pointsWord(NEARBY_WRONG_AREA_POINTS)} and the score is worked out again. A same-area pair is not changed.`,
+      "If an agent marks a listing unavailable, that listing is left out of matches until it is re-listed (its price, beds, type or CRM id changes, or it leaves the active list).",
+      "If a client is not interested, only that request and that listing are dropped. The listing can still match other requests, and the request can still match other listings.",
+      "Other outcome reasons are stored and shown on Teach; they do not change the score.",
+    ],
+    nearbyWrongAreaPoints: NEARBY_WRONG_AREA_POINTS,
+    glossary: scoringGlossary(),
+    examples: workedExamples(),
+  };
+}
+
+/** Shorthand the guide lists, and the furnishing kind parseFurnishing should return for each (used in tests). */
+export const FURNISHING_GLOSSARY_PARSE: readonly { term: string; kind: FurnishKind }[] = [
+  { term: "FF", kind: "furnished" },
+  { term: "F/F", kind: "furnished" },
+  { term: "FFE", kind: "ffe" },
+  { term: "F/F/E", kind: "ffe" },
+  { term: "SF", kind: "semi" },
+  { term: "UF", kind: "unfurnished" },
+];
+
+export function sampleBudget(text: string): Budget | null {
+  return findBudget(text);
+}
+
+export function sampleType(text: string): string[] {
+  return findInterest(text).types;
+}

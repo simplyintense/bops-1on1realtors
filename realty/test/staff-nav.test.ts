@@ -14,24 +14,26 @@ const TEACHER = { owner: false, teacher: true };
 const OWNER = { owner: true, teacher: false };
 const OWNER_TEACHER = { owner: true, teacher: true };
 
-const ALL_EIGHT = ["Desk", "Message Search (WA)", "Online search", "Automatch", "All posts", "Digest", "Auto-Match Alert", "Teach"];
+const ALL_STAFF = ["Desk", "Message Search (WA)", "Online search", "Automatch", "All posts", "Digest", "Auto-Match Alert", "Teach"];
+const OWNER_PAGES = ["Desk", "Message Search (WA)", "Online search", "Automatch", "How it scores", "All posts", "Digest", "Auto-Match Alert", "Teach"];
 
-test("the eight AI Desk pages, in the sidebar's order", () => {
-  assert.deepEqual(STAFF_PAGES.map((p) => p.label), ALL_EIGHT);
-  assert.deepEqual(STAFF_PAGES.map((p) => p.href), ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"]);
+test("the AI Desk pages, in the sidebar's order, with How it scores after Automatch", () => {
+  assert.deepEqual(STAFF_PAGES.map((p) => p.label), OWNER_PAGES);
+  assert.deepEqual(STAFF_PAGES.map((p) => p.href), ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/automatch/how-it-scores", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"]);
 });
 
-test("every staff member sees all eight: an agent, a teacher, an owner, and an owner who teaches get the same list", () => {
-  for (const viewer of [AGENT, TEACHER, OWNER, OWNER_TEACHER]) {
-    assert.deepEqual(labels(viewer), ALL_EIGHT, JSON.stringify(viewer));
-  }
-  assert.deepEqual(visibleStaffPages(AGENT), visibleStaffPages(OWNER), "the same entries, not just the same labels");
-  assert.deepEqual(visibleStaffPages(TEACHER), visibleStaffPages(OWNER_TEACHER));
+test("an agent and a teacher see every page except How it scores; an owner sees How it scores after Automatch", () => {
+  assert.deepEqual(labels(AGENT), ALL_STAFF);
+  assert.deepEqual(labels(TEACHER), ALL_STAFF);
+  assert.deepEqual(labels(OWNER), OWNER_PAGES);
+  assert.deepEqual(labels(OWNER_TEACHER), OWNER_PAGES);
+  assert.deepEqual(visibleStaffPages(AGENT), visibleStaffPages(TEACHER));
+  assert.deepEqual(visibleStaffPages(OWNER), visibleStaffPages(OWNER_TEACHER));
 });
 
-test("no entry is owner-only or teacher-only any more: the flags stay, and every one is false", () => {
+test("How it scores is the only owner-only entry; nothing is teacher-only", () => {
   for (const p of STAFF_PAGES) {
-    assert.equal(p.ownerOnly, false, p.label);
+    assert.equal(p.ownerOnly, p.href === "/realty/automatch/how-it-scores", p.label);
     assert.equal(p.teacherOnly, false, p.label);
   }
 });

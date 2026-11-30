@@ -7,6 +7,7 @@ import { FollowUpButtons } from "./follow-up-buttons";
 import { OpenWhatsApp } from "./open-whatsapp";
 import { NotALeadButton } from "./not-a-lead-button";
 import { leadLabel } from "./copy";
+import { ScoreBadge } from "../automatch/score-badge";
 
 /**
  * Automatch lead cards (realty/flow/automatch-leads.ts): one per strong match (75 and above) that this person may see. Shared by
@@ -70,6 +71,7 @@ function LeadCard({ c, owner }: { c: LeadCardView; owner: boolean }) {
     <li id={leadCardId(c.requestId, c.listingKey)} className="rt-card grid scroll-mt-24 gap-3 p-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="rt-eyebrow">{leadLabel(owner, c.score)}</span>
+        <ScoreBadge score={c.score} />
         {c.stale ? <span className="rt-chip" aria-label="No outcome two hours after the match">Stale</span> : null}
         <span className="rt-muted text-xs">Matched {dateAst(c.matchedAt)}</span>
       </div>

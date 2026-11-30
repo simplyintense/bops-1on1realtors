@@ -27,6 +27,7 @@ import {
   MessageSquare,
   Newspaper,
   Plus,
+  Scale,
   Search,
   Send,
   Settings,
@@ -44,7 +45,7 @@ import {
   AI_DESK_GROUP,
   CRM_BACK_TO_SITE,
   CRM_GROUPS_OPEN_BY_DEFAULT,
-  DESK_LINKS,
+  visibleDeskLinks,
   LOGOUT,
   crmHref,
   crmSidebar,
@@ -67,6 +68,7 @@ import {
 const ICONS: Record<CrmIcon, LucideIcon> = {
   Shield,
   LayoutDashboard,
+  Scale,
   Search,
   Briefcase,
   Users,
@@ -106,7 +108,7 @@ const SUB_LINK = "flex items-center gap-3 px-3 py-2 rounded-lg transition-colors
 const GROUP_TRIGGER_CURRENT = "flex items-center gap-3 px-3 py-2 rounded-lg transition-colors text-sm font-medium w-full bg-muted text-foreground hover:bg-muted hover:text-foreground";
 const LOGOUT_LINK = "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-destructive hover:bg-destructive/10 transition-colors w-full";
 
-export function StaffSidebar({ role }: { role: CrmRole }) {
+export function StaffSidebar({ role, owner }: { role: CrmRole; owner: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
@@ -165,7 +167,7 @@ export function StaffSidebar({ role }: { role: CrmRole }) {
             </button>
             {deskOpen ? (
               <div className="space-y-1 pl-4">
-                {DESK_LINKS.map((link) => {
+                {visibleDeskLinks(owner).map((link) => {
                   const current = isCurrentPage(link.href, pathname);
                   const LinkIcon = ICONS[link.icon];
                   return (
