@@ -90,3 +90,23 @@ test("an explicit currency amount beats a bare uncurrencied digit range in the s
   // A bare context range still wins when there is no explicit $ / TT$ / US$ amount.
   assert.deepEqual(findBudget("budget 5000-7000"), { min: 5000, max: 7000, currency: "TTD", period: null, text: "5000-7000" });
 });
+
+test("k-amounts, ranges, US glued to the figure, and ono/neg still parse", () => {
+  assert.equal(findBudget("for $7K FF")?.max, 7000);
+  assert.equal(findBudget("for $7K FF")?.currency, "TTD");
+  assert.equal(findBudget("budget 10 k")?.max, 10_000);
+  assert.equal(findBudget("Max 15 k")?.max, 15_000);
+  assert.deepEqual(findBudget("$5500-$6000")?.min, 5500);
+  assert.equal(findBudget("$5500-$6000")?.max, 6000);
+  assert.equal(findBudget("13-15 k")?.min, 13_000);
+  assert.equal(findBudget("13-15 k")?.max, 15_000);
+  assert.equal(findBudget("3000 us")?.max, 3000);
+  assert.equal(findBudget("3000 us")?.currency, "USD");
+  assert.equal(findBudget("$3000USD")?.max, 3000);
+  assert.equal(findBudget("$3000USD")?.currency, "USD", "USD glued to the amount is USD, not a bare $");
+  assert.equal(findBudget("$7500usd")?.currency, "USD");
+  assert.equal(findBudget("US$2,000")?.currency, "USD");
+  assert.equal(findBudget("Budget $6000")?.currency, "TTD", "a bare $ is TTD");
+  assert.equal(findBudget("Asking $3500 ono")?.max, 3500);
+  assert.equal(findBudget("$7,000 (Negotiable)")?.max, 7000);
+});

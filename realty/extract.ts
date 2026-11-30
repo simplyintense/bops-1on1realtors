@@ -66,16 +66,20 @@ function amount(num: string, mult?: string): number {
 }
 
 const CUR = String.raw`(?:(TT\$?|TTD|US\$?|USD|\$)\s?)`;
-const NUM = String.raw`(\d[\d,]*(?:\.\d+)?)\s?(k|m|mn|mil|mill|million|thousand)?\b`;
+const NUM = String.raw`(\d[\d,]*(?:\.\d+)?)\s?(k|m|mn|mil|mill|million|thousand)?(?:\b|(?=USD|TTD|US|TT))`;
 const PERIOD = String.raw`(\s?(?:\/|per|a)\s?(?:month|mth|mo)\b|\s?monthly\b)?`;
 const RANGE = new RegExp(String.raw`${CUR}?${NUM}\s?(?:-|–|/|to|and)\s?${CUR}?${NUM}${PERIOD}`, "i");
 const RANGE_ALL = new RegExp(RANGE.source, "gi");
 const SINGLE = new RegExp(String.raw`${CUR}${NUM}${PERIOD}|\b(?:budget|max|maximum|up to|under|around|about)\s(?:is\s|of\s)?${CUR}?${NUM}${PERIOD}|${NUM}${PERIOD}?\s?(TTD|USD|TT|US)\b`, "i");
 
-function currencyOf(sym: string | undefined, text: string): "TTD" | "USD" {
+function currencyOf(sym: string | undefined, text: string, raw = "", index = 0): "TTD" | "USD" {
   const s = (sym ?? "").toUpperCase();
   if (s.startsWith("US")) return "USD";
   if (s.startsWith("TT")) return "TTD";
+  // "$3000USD" / "$3000 usd": the currency is glued to or sits right after the amount.
+  const after = text.slice(index + raw.length);
+  if (/^\s*(USD|US)\b/i.test(after)) return "USD";
+  if (/^\s*(TTD|TT)\b/i.test(after)) return "TTD";
   return /\b(usd|us\$|us dollars?)\b/i.test(text) ? "USD" : "TTD";
 }
 
@@ -87,7 +91,7 @@ function budgetOf(cur: string | undefined, num: string, mult: string | undefined
   const max = amount(num, mult);
   if (max < 1000) return null;
   const monthly = !!per || /\b(per|a|\/)\s?month\b|monthly/i.test(text.slice(index, index + raw.length + 12));
-  return { min: null, max, currency: currencyOf(cur, text), period: monthly ? "month" : null, text: raw.trim() };
+  return { min: null, max, currency: currencyOf(cur, text, raw, index), period: monthly ? "month" : null, text: raw.trim() };
 }
 
 /** A range is money when the range itself has a currency or multiplier, or "budget"/"price"/"rent" sits right before it. */
@@ -107,7 +111,7 @@ export function findBudget(text: string): Budget | null {
     const lo = amount(r[2], r[3] ?? unit);
     const hi = amount(r[5], r[6] ?? unit);
     if (hi >= 1000 && lo <= hi) {
-      const range = { min: lo, max: hi, currency: currencyOf(r[1] ?? r[4], text), period: r[7] ? "month" as const : null, text: r[0].trim() };
+      const range = { min: lo, max: hi, currency: currencyOf(r[1] ?? r[4], text, r[0], at), period: r[7] ? "month" as const : null, text: r[0].trim() };
       // A bare uncurrencied range (even with "budget"/"price" before it) loses to an explicit $ / TT$ / US$ match in the same text.
       const bare = !(r[1] || r[3] || r[4] || r[6]);
       if (bare) {
@@ -150,6 +154,9 @@ const CENTRAL_REGION_PHRASE = /\bcentral\b/i;
 const NORTH_REGION_PHRASES: [RegExp, string][] = [
   [/\bnorth[\s-]*east\b/gi, "North East"],
   [/\bnorth[\s-]*west\b/gi, "North West"],
+  // "usual west" / "early west" / "the west" is the west Trinidad band (not "the West Indies").
+  [/\b(?:usual|early)\s+west\b/gi, "North West"],
+  [/\bthe west\b(?!\s+indies)/gi, "North West"],
 ];
 
 /**
@@ -192,11 +199,14 @@ export type Development = {
 };
 
 export const DEVELOPMENTS: Development[] = [
-  { name: "La Fontaine", aliases: ["La Fontaine", "Lafontaine"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin", "Goodwood Park", "Carenage"], type: "apartment" },
+  { name: "La Fontaine", aliases: ["La Fontaine", "Lafontaine", "La Fontain"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin", "Goodwood Park", "Carenage"], type: "apartment" },
   { name: "West Hills", aliases: ["West Hills", "Westhills", "Westhill", "West Hill"], parent: "Petit Valley", neighbours: ["Petit Valley", "Diego Martin", "Westmoorings"], type: "apartment" },
   { name: "One Woodbrook Place", aliases: ["One Woodbrook Place", "One Woodbrook", "OWP"], parent: "Woodbrook", neighbours: ["Woodbrook", "Port of Spain"], type: "apartment" },
-  { name: "La Riviera", aliases: ["La Riviera"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin"], type: "apartment" },
-  { name: "The Towers", aliases: ["The Towers, Westmoorings", "The Towers Westmoorings"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin"], type: "apartment" },
+  { name: "La Riviera", aliases: ["La Riviera", "La Riveira"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin"], type: "apartment" },
+  { name: "The Towers", aliases: ["The Towers", "The Towers, Westmoorings", "The Towers Westmoorings"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin"], type: "apartment" },
+  { name: "Bayside", aliases: ["Bayside"], parent: "Cocorite", neighbours: ["Cocorite", "Westmoorings", "Carenage"], type: "apartment" },
+  { name: "Spanish Court", aliases: ["Spanish Court"], parent: "Westmoorings", neighbours: ["Westmoorings", "Diego Martin", "Goodwood Park"], type: "apartment" },
+  { name: "City Heights", aliases: ["City Heights"], parent: "San Fernando", neighbours: ["San Fernando"], type: "apartment" },
   { name: "Victoria Keyes", aliases: ["Victoria Keyes", "Victoria Keys"], parent: "Diego Martin", neighbours: ["Diego Martin", "Westmoorings"], type: "apartment" },
   { name: "Aquaria", aliases: ["Aquaria Apartments", "Aquaria"], parent: "Carenage", neighbours: ["Carenage", "Goodwood Park", "Westmoorings"], type: "apartment" },
   { name: "Goodwood Heights", aliases: ["Goodwood Heights"], parent: "Westmoorings", neighbours: ["Westmoorings", "Goodwood Park"], type: "apartment" },
@@ -255,9 +265,9 @@ function areaKeyish(s: string): string {
 
 /** Places 1on1 lists in, by the names people write. Longest first so "Port of Spain" beats "Spain". */
 export const AREAS = [
-  "Port of Spain", "Westmoorings", "West Moorings", "Maraval", "St. Ann's", "St Anns", "St. James", "St James", "Cascade", "Diego Martin", "Glencoe",
+  "Port of Spain", "P.O.S.", "POS", "Westmoorings", "West Moorings", "Maraval", "St. Ann's", "St Anns", "St. James", "St James", "Cascade", "Diego Martin", "Diego", "Glencoe",
   "Goodwood Gardens", "Goodwood Park", "Woodbrook", "Newtown", "New Town", "St. Clair", "St Clair", "Federation Park", "Ellerslie Park", "Fairways", "Valsayn", "St. Augustine",
-  "St Augustine", "Curepe", "Tunapuna", "Arima", "Trincity", "D'Abadie", "Chaguanas", "Couva", "Point Lisas", "San Fernando",
+  "St Augustine", "Curepe", "Tunapuna", "Arima", "Trincity", "D'Abadie", "Chaguanas", "Chag", "Couva", "Point Lisas", "San Fernando",
   "Gulf View", "La Romaine", "Marabella", "Princes Town", "Point Fortin", "Carenage", "Chaguaramas", "Santa Cruz", "Petit Valley",
   "Cocorite", "Belmont", "Barataria", "San Juan", "Morvant", "El Socorro", "Piarco", "Freeport", "Claxton Bay", "Penal", "Siparia",
   "Sangre Grande", "Mayaro", "Moka", "Haleland Park", "Bayshore", "Long Circular", "Lange Park", "Endeavour", "Cunupia",
@@ -265,7 +275,20 @@ export const AREAS = [
   "Signal Hill", "Tobago", "Trinidad",
 ].sort((a, b) => b.length - a.length);
 
-const CANON: Record<string, string> = { "west moorings": "Westmoorings", "st anns": "St. Ann's", "st clair": "St. Clair", "st james": "St. James", "st augustine": "St. Augustine", "new town": "Newtown", "mount irvine": "Mt Irvine" };
+const CANON: Record<string, string> = {
+  "west moorings": "Westmoorings",
+  "st anns": "St. Ann's",
+  "st clair": "St. Clair",
+  "st james": "St. James",
+  "st augustine": "St. Augustine",
+  "new town": "Newtown",
+  "mount irvine": "Mt Irvine",
+  pos: "Port of Spain",
+  "p.o.s": "Port of Spain",
+  "p.o.s.": "Port of Spain",
+  diego: "Diego Martin",
+  chag: "Chaguanas",
+};
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\./g, "\\.?").replace(/'/g, "['’]?");
 
@@ -346,7 +369,7 @@ export function findAreas(text: string): string[] {
   for (const a of AREAS) {
     const re = new RegExp(`\\b${esc(a)}\\b`, "i");
     if (re.test(rest)) {
-      const name = CANON[a.toLowerCase().replace(/\\./g, "")] ?? a;
+      const name = CANON[a.toLowerCase().replace(/\./g, "")] ?? a;
       if (!out.includes(name)) out.push(name);
       rest = rest.replace(new RegExp(`\\b${esc(a)}\\b`, "gi"), " ");
     }
@@ -361,7 +384,7 @@ export function findAreas(text: string): string[] {
 /* ---------------- What kind of place ---------------- */
 
 const TYPES: [string, RegExp][] = [
-  ["townhouse", /\btown\s?houses?\b/i],
+  ["townhouse", /\btown\s?houses?\b|\bTH\b/i],
   ["apartment", /\b(apartments?|apt|flat|(?<!storage\s)units?)\b/i],
   ["condo", /\b(condos?|condominiums?)\b/i],
   ["house", /\b(house|home|bungalow|villa)s?\b/i],
@@ -377,7 +400,7 @@ const BEDS_RE = new RegExp(String.raw`\b(\d{1,2}|one|two|three|four|five|six)(?:
 export function findInterest(text: string): Interest {
   const rent = /\b(rent|rental|renting|lease|leasing|to let)\b/i.test(text);
   const buy = /\b(buy|buying|purchase|purchasing|for sale|mortgage)\b/i.test(text);
-  const types = TYPES.filter(([t, re]) => re.test(t === "house" ? text.replace(/\btown\s?houses?\b/gi, " ") : text)).map(([t]) => t);
+  const types = TYPES.filter(([t, re]) => re.test(t === "house" ? text.replace(/\btown\s?houses?\b|\bTH\b/gi, " ") : text)).map(([t]) => t);
   if (findDevelopments(text).length && types.length === 0) types.unshift("apartment");
   const b = BEDS_RE.exec(text);
   const first = b ? bedCount(b[1]) : null;

@@ -6,6 +6,7 @@ import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
+import { furnishingMismatchPenalty } from "./furnishing.ts";
 import type { Listing } from "./source.ts";
 
 /**
@@ -20,7 +21,9 @@ import type { Listing } from "./source.ts";
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
- * The parts add up to at most 100 and the score is their rounded sum. Bands: 75+ strong, 50–74 fair, below 50 not shown.
+ * The parts add up to at most 100 and the score is their rounded sum. On a rental, a furnished/unfurnished mismatch (either
+ * direction) then takes off 10 (FURNISHING_MISMATCH_PENALTY in furnishing.ts). Semi-furnished, unknown or null on either side,
+ * same-state, and sales are unchanged. Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
  * One sender's near-identical asks (sameDemandAsk) that hit the same listing are one row: the best score stands (tie: the newer
  * ask), and the posts add up (foldSameSenderPairs).
@@ -69,6 +72,8 @@ export type AutomatchAsk = {
   /** The asked kind of place (house, apartment, land…), or null. */
   type: string | null;
   listingType: "sale" | "rent";
+  /** Raw furnishing wording (a CRM status, or the ask's notes / original text). Missing is unknown: no penalty. */
+  furnishing?: string | null;
   lastSeenAt: string;
   postedAt?: string;
   sender?: string;
@@ -156,9 +161,11 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   }
 
   const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points };
+  const furnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
+  const reason = [area.text, beds.text, price.text, recency.text, furnish.text].filter((s): s is string => s != null).join(", ");
   return {
-    score: totalScore(parts),
-    reason: [area.text, beds.text, price.text, recency.text].join(", "),
+    score: Math.min(100, Math.max(0, totalScore(parts) - furnish.points)),
+    reason,
     parts,
   };
 }
@@ -293,6 +300,10 @@ export type DemandRow = {
   currency: string | null;
   type: string | null;
   listingType: string | null;
+  /** Explicit furnishing, when the record has it. */
+  furnishing?: string | null;
+  notes?: string | null;
+  originalText?: string | null;
   lastSentAt: string;
   /** When the ask was first seen (ISO): the posted date recency is measured from. */
   firstSentAt?: string | null;
@@ -317,6 +328,7 @@ export function askOf(d: DemandRow): AutomatchAsk | null {
   const area = (d.area || d.development || "").trim();
   const listingType = d.listingType === "rent" ? "rent" : d.listingType === "sale" ? "sale" : null;
   if (!area || !listingType) return null;
+  const furnishing = [d.furnishing, d.notes, d.originalText].map((s) => s?.trim()).filter((s): s is string => !!s).join("\n");
   return {
     id: d.id,
     area,
@@ -326,6 +338,7 @@ export function askOf(d: DemandRow): AutomatchAsk | null {
     currency: d.currency?.toUpperCase() === "USD" ? "USD" : "TTD",
     type: d.type,
     listingType,
+    ...(furnishing ? { furnishing } : {}),
     lastSeenAt: d.lastSentAt,
     ...(d.firstSentAt ? { postedAt: d.firstSentAt } : {}),
     ...(d.senderPhone ? { sender: d.senderPhone } : {}),

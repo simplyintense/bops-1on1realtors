@@ -197,3 +197,35 @@ test("intake keeps the range: a 2 or 3 bed ask is 2 to 3 beds on arrival, not 3"
   assert.equal(f.beds, 2);
   assert.equal(f.bedsMax, 3);
 });
+
+test("area aliases from rental posts: POS, Diego, Chag, the west, and building names", () => {
+  assert.deepEqual(findAreas("warehouse space in pos"), ["Port of Spain"]);
+  assert.deepEqual(findAreas("a FF 1-bed unit for an expat in POS"), ["Port of Spain"]);
+  assert.deepEqual(findAreas("in P.O.S."), ["Port of Spain"]);
+  assert.ok(findAreas("early diego, glencoe areas").includes("Diego Martin"));
+  assert.ok(findAreas("early diego, glencoe areas").includes("Glencoe"));
+  assert.deepEqual(findAreas("Diego"), ["Diego Martin"]);
+  assert.deepEqual(findAreas("Westmoorings or Diego Martin"), ["Westmoorings", "Diego Martin"], "the full name still wins");
+  assert.deepEqual(findAreas("a house in Chag"), ["Chaguanas"]);
+  assert.deepEqual(findAreas("usual west, early diego"), ["Diego Martin", "North West"]);
+  assert.ok(findAreas("in the usual West areas (Diego, Petit Valley, Westmoorings)").includes("North West"));
+  assert.ok(findAreas("anywhere in the west").includes("North West"));
+  assert.ok(!findAreas("near The University of the West Indies (UWI), St. Augustine").includes("North West"), "the West Indies is not the west band");
+  assert.equal(findAreas("a unit at Bayside")[0], "Bayside");
+  assert.equal(findAreas("La Riveira 2 bed")[0], "La Riviera");
+  assert.equal(findAreas("La Fontain")[0], "La Fontaine");
+  assert.equal(findAreas("The Towers")[0], "The Towers");
+  assert.equal(findAreas("City Heights")[0], "City Heights");
+  assert.equal(findAreas("Spanish Court to rent")[0], "Spanish Court");
+});
+
+test("TH is a townhouse; unit stays an apartment; bedroom shorthand still reads", () => {
+  assert.ok(findInterest("The Greens 3 bed TH with rooftop").types.includes("townhouse"));
+  assert.equal(findInterest("The Greens 3 bed TH with rooftop").bedrooms, 3);
+  assert.ok(!findInterest("The Greens 3 bed TH").types.includes("house"), "TH is not also a house");
+  assert.ok(findInterest("3 br, sf or uf unit").types.includes("apartment"));
+  assert.equal(findInterest("2bd apartment").bedrooms, 2);
+  assert.equal(findInterest("2br , fully furnished").bedrooms, 2);
+  assert.deepEqual([findInterest("1-2 bed").bedrooms, findInterest("1-2 bed").bedroomsMax], [1, 2]);
+  assert.equal(findInterest("2 bed 2 bath").bedrooms, 2);
+});
