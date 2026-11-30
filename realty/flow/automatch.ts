@@ -21,9 +21,10 @@ import type { Listing } from "./source.ts";
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
- * The parts add up to at most 100 and the score is their rounded sum. On a rental, a furnished/unfurnished mismatch (either
- * direction) then takes off 10 (FURNISHING_MISMATCH_PENALTY in furnishing.ts). Semi-furnished, unknown or null on either side,
- * same-state, and sales are unchanged. Bands: 75+ strong, 50–74 fair, below 50 not shown.
+ * The parts add up to at most 100 and the score is their rounded sum. On a rental, a furnished/FFE vs unfurnished mismatch
+ * (either direction) then takes off 10 (FURNISHING_MISMATCH_PENALTY). An FFE ask vs a plain FF listing takes off 3; an FFE
+ * listing satisfies an FF ask (no deduction). Semi-furnished, flexible, unknown or null, same-state, and sales are unchanged.
+ * Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
  * One sender's near-identical asks (sameDemandAsk) that hit the same listing are one row: the best score stands (tie: the newer
  * ask), and the posts add up (foldSameSenderPairs).

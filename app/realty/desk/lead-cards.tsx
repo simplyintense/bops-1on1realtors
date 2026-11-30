@@ -75,6 +75,7 @@ function LeadCard({ c, owner }: { c: LeadCardView; owner: boolean }) {
       </div>
 
       <p className="font-medium">{c.ask}</p>
+      {c.askFurnishing ? <p className="rt-muted text-sm">{c.askFurnishing}</p> : null}
 
       <p className="rt-muted text-sm">
         From {c.sender.name ?? "unnamed"}
@@ -93,6 +94,7 @@ function LeadCard({ c, owner }: { c: LeadCardView; owner: boolean }) {
             c.listing.title
           )}
           {c.listing.price ? ` · ${c.listing.price}` : ""}
+          {c.listingFurnishing ? ` · ${c.listingFurnishing}` : ""}
         </p>
         <p className="rt-muted text-sm">Agent: {c.listing.agent}</p>
       </div>
