@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { chownToStoreOwner } from "./store-owner.ts";
 
 /**
  * The live-feed counter for the Periskope webhook: when a signed delivery was last accepted (stored as a message, or
@@ -106,6 +107,7 @@ export function writeWebhookStatus(root: string, status: WebhookStatus): void {
   const file = join(root, WEBHOOK_STATUS_FILE);
   writeFileSync(`${file}.tmp`, `${JSON.stringify(status, null, 2)}\n`, { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
+  chownToStoreOwner(file, root);
 }
 
 /** Counts one accepted delivery and records it as the last one. The poller's health block is kept as it is. */

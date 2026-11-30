@@ -175,13 +175,13 @@ test("deliverAlerts marks a key sent only after a 2xx, retries after a 5xx, and 
   const env = { RESEND_API_KEY: FAKE_KEY };
   store.recordAutomatchAlertSent([{ requestId: SAMPLE.requestId, listingKey: SAMPLE.listingKey, at: NOW.toISOString(), kind: "suppressed" }]);
   const fail = mockFetch(() => jsonResponse(500, { message: "unavailable" }));
-  const first = await deliverAlerts([SAMPLE], { env, now: NOW, store, fetch: fail.fetch });
+  const first = await deliverAlerts([SAMPLE], { env, now: NOW, store, fetch: fail.fetch, gapMs: 0, sleep: async () => {} });
   assert.equal(first.sent, 0);
   assert.equal(first.failed, 1);
   assert.equal(first.results[0]?.ok, false);
   assert.equal(store.automatchAlertSentRows()[0]?.kind, "suppressed", "a failed send must not be marked sent");
   const ok = mockFetch(() => jsonResponse(200, { id: "msg_live_1" }));
-  const second = await deliverAlerts([SAMPLE], { env, now: NOW, store, fetch: ok.fetch });
+  const second = await deliverAlerts([SAMPLE], { env, now: NOW, store, fetch: ok.fetch, gapMs: 0, sleep: async () => {} });
   assert.equal(second.sent, 1);
   assert.equal(second.failed, 0);
   assert.deepEqual(second.results.map((r) => ({ agent: r.agent, id: r.id, ok: r.ok })), [{ agent: "Dana Holder", id: "msg_live_1", ok: true }]);
@@ -221,4 +221,32 @@ test("the CLI --test-send without a key exits 1, prints no body, and never menti
   assert.equal(r.stdout, "");
   assert.match(r.stderr, /RESEND_API_KEY is not set/);
   assert.doesNotMatch(`${r.stdout}\n${r.stderr}`, /re_[A-Za-z0-9_]+/);
+});
+
+test("deliverAlerts spaces sends under the 10/sec cap, and retries a 429 until it succeeds", async () => {
+  const root = mkdtempSync(join(tmpdir(), "automatch-alert-throttle-"));
+  const store = new PeriskopeStore(root);
+  const env = { RESEND_API_KEY: FAKE_KEY };
+  const second: AutoMatchAlert = { ...SAMPLE, requestId: "bbbbbbbbbbbbbbbbbbbbbbbb", listingKey: "url:https://1on1realtors.com/property/other-townhouse", listingTitle: "Other Townhouse", subject: "other" };
+  const slept: number[] = [];
+  let n = 0;
+  const { fetch, calls } = mockFetch(() => {
+    n += 1;
+    if (n === 1) return jsonResponse(429, { message: "rate limited" });
+    return jsonResponse(200, { id: `msg_${n}` });
+  });
+  const r = await deliverAlerts([SAMPLE, second], {
+    env,
+    now: NOW,
+    store,
+    fetch,
+    gapMs: 125,
+    sleep: async (ms) => { slept.push(ms); },
+  });
+  assert.equal(r.sent, 2);
+  assert.equal(r.failed, 0);
+  assert.equal(calls.length, 3, "first alert retried once after 429, second sent once");
+  assert.ok(slept.includes(250), `429 backoff recorded, got ${slept.join(",")}`);
+  assert.ok(slept.includes(125), `gap between alerts recorded, got ${slept.join(",")}`);
+  assert.equal(store.automatchAlertSentRows().filter((row) => row.kind === "sent").length, 2);
 });

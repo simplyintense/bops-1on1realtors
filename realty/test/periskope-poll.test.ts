@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -77,4 +77,30 @@ test("pollOnce is GET-only, stores a new demand post once, and is idempotent on 
   assert.equal(firstGroup?.added, 1);
   assert.equal(secondGroup?.added, 0);
   assert.equal(first.alertsAdded, 0);
+});
+
+test("a write error in one group does not abort the poll: the cursor is saved and later groups still run", async () => {
+  const w = world();
+  for (const g of INTAKE_GROUPS) {
+    await setConsent({
+      chatId: g.chatId,
+      groupName: g.chatName,
+      noticeWaivedAt: "2026-11-14T13:39:00.000Z",
+      noticeWaivedBy: "owner",
+      adminOkAt: "2026-11-14T13:39:00.000Z",
+      adminOkBy: "Miles Abraham",
+    }, { root: w.root, env: w.env, now: () => NOW });
+  }
+  const posts = join(w.root, "posts.jsonl");
+  writeFileSync(posts, "", { mode: 0o444 });
+  chmodSync(posts, 0o444);
+  const fetcher = async (url: string) => {
+    if (url.includes("/messages")) return { status: 200, body: { messages: [msg()] } };
+    return { status: 200, body: { members: { a: { contact_id: "18685550101", contact_name: "Test Agent" } } } };
+  };
+  const r = await pollOnce({ root: w.root, env: w.env, apiKey: "test-key", now: () => NOW, fetcher, crm: null });
+  assert.equal(r.ok, true);
+  const cursor = JSON.parse(readFileSync(join(w.root, "poll-cursor.json"), "utf8")) as { lastRunAt: string };
+  assert.equal(cursor.lastRunAt, NOW.toISOString());
+  assert.ok(r.groups.some((g) => g.error), "at least one group surfaces the write error");
 });

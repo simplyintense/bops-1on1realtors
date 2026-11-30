@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { INTAKE_GROUPS } from "../node/periskope-backfill.ts";
 import { setConsent } from "../node/periskope-intake.ts";
 import { pollOnce } from "../node/periskope-poll.ts";
-import { evaluateWebhookHealth, WEBHOOK_SILENCE_MS } from "../node/webhook-health.ts";
+import { evaluateWebhookHealth, HEALTH_STALE_MS, INBOX_FAILING_ATTEMPTS, publicWebhookHealth, WEBHOOK_SILENCE_MS } from "../node/webhook-health.ts";
 import { astStamp, WEBHOOK_HEALTH_LOG } from "../node/webhook-health-log.ts";
 import { autoResubscribeOn, PERISKOPE_WEBHOOKS_URL, resubscribeWebhook } from "../node/webhook-resubscribe.ts";
 import { OWNER_ALERT_TO, buildWebhookAlert } from "../node/webhook-alert.ts";
@@ -389,4 +389,20 @@ test("an accepted delivery keeps the poller's health block; the counters move", 
   const s = readWebhookStatus(root);
   assert.equal(s.acceptedCount, 1);
   assert.equal(s.health?.state, "DOWN", "health survives an accepted delivery");
+});
+
+test("publicWebhookHealth leaves a fresh UP alone, and reports DOWN when the check is stale or the inbox is failing", () => {
+  const checkedAt = "2026-11-30T17:23:49.430Z";
+  const now = new Date("2026-11-30T17:40:00.000Z");
+  const up = { state: "UP" as const, lagMs: -10, checkedAt };
+  assert.deepEqual(publicWebhookHealth(up, { now, maxAttempts: 0 }), up);
+  const staleNow = new Date(Date.parse(checkedAt) + HEALTH_STALE_MS + 1);
+  const stale = publicWebhookHealth(up, { now: staleNow, maxAttempts: 0 });
+  assert.equal(stale?.state, "DOWN");
+  assert.equal(stale?.stale, true);
+  assert.equal(stale?.checkedAt, checkedAt);
+  const failing = publicWebhookHealth(up, { now, maxAttempts: INBOX_FAILING_ATTEMPTS });
+  assert.equal(failing?.state, "DOWN");
+  assert.equal(failing?.inboxFailing, true);
+  assert.equal(publicWebhookHealth(null, { now }), null);
 });
