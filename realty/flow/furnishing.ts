@@ -3,10 +3,7 @@
  * (mapped to `Listing.furnishing`). Asks use the wording on the demand (notes and original text, or
  * an explicit `furnishing` field).
  *
- * The compared attribute is pluggable: this file parses furnishing. To score finished vs unfinished
- * instead, add a parser with the same `FurnishKind` return type over that field, and pass both sides
- * to `furnishingMismatchPenalty` (or a thin wrapper that calls it). The scorer (`scorePair`) only
- * needs the two raw strings and the listing type.
+ * The scorer (`scorePair`) reads the two raw strings and the listing type.
  *
  * Semi / partly furnished (and standalone "SF" / "SS") is a middle state: no penalty against either
  * hard state, and none when both sides are semi. Unknown or null on either side: no penalty.
