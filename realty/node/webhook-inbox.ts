@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendJsonl } from "./jsonl.ts";
+import { chownToStoreOwner } from "./store-owner.ts";
 
 /**
  * The durable queue for the signed Periskope webhook. A verified delivery is appended here (0600, in the 0700 intake
@@ -63,6 +64,16 @@ export function readInbox(root: string): InboxItem[] {
   return files.flatMap((f) => parseLines(readFileSync(f, "utf8")));
 }
 
+/** Highest attempts value in the inbox (live file and claim files). 0 when empty or unreadable. Never throws. */
+export function maxInboxAttempts(root: string): number {
+  try {
+    return readInbox(root).reduce((m, i) => Math.max(m, i.attempts), 0);
+  } catch {
+    return 0;
+  }
+}
+
+
 /**
  * Takes the queue for one drain without a lock against appends: the live file is renamed to a claim file in one step,
  * so a delivery appended while the drain is still processing lands in a fresh live file and is never overwritten.
@@ -91,4 +102,5 @@ export function writeInbox(root: string, items: InboxItem[]): void {
   const file = inboxFile(root);
   writeFileSync(`${file}.tmp`, items.map((i) => `${JSON.stringify(i)}\n`).join(""), { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
+  chownToStoreOwner(file, root);
 }

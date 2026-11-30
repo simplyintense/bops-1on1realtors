@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { chownToStoreOwner } from "./store-owner.ts";
+export { repairStoreOwnership } from "./store-owner.ts";
 import type { LiveMatchStatus, LiveRequest } from "../flow/live-match.ts";
 import { developmentNameOf, foldPrice, priceKey, setOf, unknownPlaceHints, type PriceRangeRow, type StrongAlert, type UnknownPlace } from "../flow/observe.ts";
 import { applyRecordOverride, type GroupConsent, type Kind, type KindOverride, type MarketIngestItem, type PostRecord } from "../flow/periskope.ts";
@@ -119,6 +121,7 @@ export class PeriskopeStore {
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, rows.map((r) => `${JSON.stringify(r)}\n`).join(""), { mode: 0o600 });
     renameSync(tmp, file);
+    chownToStoreOwner(file, this.root);
   }
 
   private add<T>(c: Collection, row: T): void {

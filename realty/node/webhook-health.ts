@@ -34,6 +34,43 @@ export function evaluateWebhookHealth(a: { now: Date; lastAcceptedAt: string | n
   return { state: lag > threshold ? "DOWN" : "UP", lagMs: lag };
 }
 
+/** /api/health treats a check older than this as stale (not UP), even if the last recorded state was UP. */
+export const HEALTH_STALE_MS = 30 * 60_000;
+
+/** Inbox items retried this many times (or more) mean the public health is not UP. */
+export const INBOX_FAILING_ATTEMPTS = 3;
+
+export type PublicWebhookHealth = {
+  state: "UP" | "DOWN";
+  lagMs: number | null;
+  checkedAt: string;
+  stale?: boolean;
+  inboxFailing?: boolean;
+};
+
+/**
+ * What /api/health reports. A stored UP is not enough when the last check is stale or the inbox is
+ * failing repeatedly (the poller may have been unable to refresh the stored state).
+ */
+export function publicWebhookHealth(
+  h: { state: "UP" | "DOWN"; lagMs: number | null; checkedAt: string } | null,
+  o: { now?: Date; maxAttempts?: number } = {},
+): PublicWebhookHealth | null {
+  if (!h) return null;
+  const now = (o.now ?? new Date()).getTime();
+  const checked = Date.parse(h.checkedAt);
+  const stale = Number.isFinite(checked) && now - checked > HEALTH_STALE_MS;
+  const inboxFailing = (o.maxAttempts ?? 0) >= INBOX_FAILING_ATTEMPTS;
+  if (!stale && !inboxFailing) return { state: h.state, lagMs: h.lagMs, checkedAt: h.checkedAt };
+  return {
+    state: "DOWN",
+    lagMs: h.lagMs,
+    checkedAt: h.checkedAt,
+    ...(stale ? { stale: true } : {}),
+    ...(inboxFailing ? { inboxFailing: true } : {}),
+  };
+}
+
 export type HealthCheck = {
   root: string;
   env: Env;

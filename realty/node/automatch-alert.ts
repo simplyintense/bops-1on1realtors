@@ -214,9 +214,24 @@ export type DeliveredAlert = {
   id: string | null;
 };
 
+/** Space sends so a burst stays under Resend's 10/sec cap (8/sec). Tests may pass 0. */
+export const ALERT_SEND_GAP_MS = 125;
+const ALERT_SEND_RETRIES = 4;
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function deliverAlerts(
   alerts: AutoMatchAlert[],
-  o: { env: Env; now: Date; store: PeriskopeStore; fetch?: SendFetch },
+  o: {
+    env: Env;
+    now: Date;
+    store: PeriskopeStore;
+    fetch?: SendFetch;
+    gapMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
 ): Promise<{ sent: number; failed: number; results: DeliveredAlert[] }> {
   const apiKey = resendApiKey(o.env);
   if (!apiKey) {
@@ -227,23 +242,36 @@ export async function deliverAlerts(
     };
   }
   const fetchImpl = o.fetch ?? fetch;
+  const sleep = o.sleep ?? defaultSleep;
+  const gapMs = o.gapMs ?? ALERT_SEND_GAP_MS;
   const from = alertFromHeader(o.env);
   const replyTo = alertReplyTo(o.env);
   const at = o.now.toISOString();
   let sent = 0;
   let failed = 0;
   const results: DeliveredAlert[] = [];
+  let lastSentAt = 0;
   for (const a of alerts) {
-    const result = await sendResendEmail(
-      resendInputOf(a, { from, replyTo, idempotencyKey: alertIdempotencyKey(a.requestId, a.listingKey) }),
-      { apiKey, fetch: fetchImpl },
-    );
-    if (result.ok) {
+    const wait = lastSentAt ? gapMs - (Date.now() - lastSentAt) : 0;
+    if (wait > 0) await sleep(wait);
+    let result: Awaited<ReturnType<typeof sendResendEmail>> | undefined;
+    for (let attempt = 0; attempt <= ALERT_SEND_RETRIES; attempt++) {
+      result = await sendResendEmail(
+        resendInputOf(a, { from, replyTo, idempotencyKey: alertIdempotencyKey(a.requestId, a.listingKey) }),
+        { apiKey, fetch: fetchImpl },
+      );
+      lastSentAt = Date.now();
+      if (result.ok || !result.retryable || attempt === ALERT_SEND_RETRIES) break;
+      const status = result.status ?? 0;
+      const backoff = (status === 429 ? 250 : 200) * (attempt + 1);
+      await sleep(backoff);
+    }
+    if (result?.ok) {
       o.store.markAutomatchAlertSent({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "sent" });
       sent += 1;
       results.push({ agent: a.toName, listingTitle: a.listingTitle, ageDays: a.ageDays, requestId: a.requestId, listingKey: a.listingKey, ok: true, id: result.id });
     } else {
-      console.error(JSON.stringify({ automatchAlert: "send-failed", retryable: result.retryable, status: result.status, error: result.error, requestId: a.requestId }));
+      console.error(JSON.stringify({ automatchAlert: "send-failed", retryable: result && !result.ok ? result.retryable : false, status: result && !result.ok ? result.status : undefined, error: result && !result.ok ? result.error : "no result", requestId: a.requestId }));
       failed += 1;
       results.push({ agent: a.toName, listingTitle: a.listingTitle, ageDays: a.ageDays, requestId: a.requestId, listingKey: a.listingKey, ok: false, id: null });
     }

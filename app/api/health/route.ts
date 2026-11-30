@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
 import { periskopeRoot } from "@/realty/node/periskope-root.ts";
+import { maxInboxAttempts } from "@/realty/node/webhook-inbox.ts";
+import { publicWebhookHealth } from "@/realty/node/webhook-health.ts";
 import { readWebhookStatus } from "@/realty/node/webhook-status.ts";
 
 export const dynamic = "force-dynamic";
@@ -10,10 +12,13 @@ const g = globalThis as unknown as { __bopsBuild?: string | null; __bopsStopping
  * The Periskope webhook's health, compact: state, lag and when it was checked. Never a reason for a non-200: a DOWN
  * webhook still answers 200, and this never needs the window token. Null until the poller has checked.
  */
-function webhookSummary(): { state: "UP" | "DOWN"; lagMs: number | null; checkedAt: string } | null {
+function webhookSummary(): ReturnType<typeof publicWebhookHealth> {
   try {
-    const h = readWebhookStatus(periskopeRoot()).health;
-    return h ? { state: h.state, lagMs: h.lagMs, checkedAt: h.checkedAt } : null;
+    const root = periskopeRoot();
+    const h = readWebhookStatus(root).health;
+    return publicWebhookHealth(h ? { state: h.state, lagMs: h.lagMs, checkedAt: h.checkedAt } : null, {
+      maxAttempts: maxInboxAttempts(root),
+    });
   } catch {
     return null;
   }

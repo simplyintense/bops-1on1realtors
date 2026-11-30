@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { chownToStoreOwner } from "./store-owner.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import { backfillGroup, getJson, startTimeDaysAgo } from "./periskope-backfill.ts";
 import {
@@ -129,6 +130,7 @@ function loadCursor(root: string): Cursor {
 function saveCursor(root: string, cursor: Cursor): void {
   mkdirSync(dirname(cursorPath(root)), { recursive: true, mode: 0o700 });
   writeFileSync(cursorPath(root), `${JSON.stringify(cursor, null, 2)}\n`, { mode: 0o600 });
+  chownToStoreOwner(cursorPath(root), root);
 }
 
 function iso(d: Date): string {
@@ -216,58 +218,66 @@ export async function pollOnce(opts: PollOptions = {}): Promise<PollResult> {
       groups.push(emptyGroup(g.chatId, g.chatName, `consent:${codeOf(e)}`));
       continue;
     }
-    const startTime = isFirstFetch(store, g.chatId, cursor)
-      ? startTimeDaysAgo(FIRST_BACKFILL_DAYS, at)
-      : startTimeFor(store, g.chatId, cursor, at);
-    const beforeIds = new Set(new PeriskopeStore(root).posts().map((p) => p.messageId));
-    const alertsBefore = new PeriskopeStore(root).alerts().length;
-    const listed = await backfillGroup({
-      apiKey,
-      chatId: g.chatId,
-      chatName: g.chatName,
-      startTime,
-      phoneId,
-      fetcher,
-      opts: { root, env, now: () => at, crm: opts.crm, alertSync: "skip" },
-    });
-    if (!listed.ok) {
-      groups.push(emptyGroup(g.chatId, g.chatName, listed.error));
-      continue;
+    try {
+      const startTime = isFirstFetch(store, g.chatId, cursor)
+        ? startTimeDaysAgo(FIRST_BACKFILL_DAYS, at)
+        : startTimeFor(store, g.chatId, cursor, at);
+      const beforeIds = new Set(new PeriskopeStore(root).posts().map((p) => p.messageId));
+      const alertsBefore = new PeriskopeStore(root).alerts().length;
+      const listed = await backfillGroup({
+        apiKey,
+        chatId: g.chatId,
+        chatName: g.chatName,
+        startTime,
+        phoneId,
+        fetcher,
+        opts: { root, env, now: () => at, crm: opts.crm, alertSync: "skip" },
+      });
+      if (!listed.ok) {
+        groups.push(emptyGroup(g.chatId, g.chatName, listed.error));
+        continue;
+      }
+      apiAnswered += 1;
+      if (listed.latestAt && (!latestApiAt || listed.latestAt > latestApiAt)) latestApiAt = listed.latestAt;
+      const afterStore = new PeriskopeStore(root);
+      const newAlerts = Math.max(0, afterStore.alerts().length - alertsBefore);
+      const addedNow = afterStore.posts().filter((p) => !beforeIds.has(p.messageId)).length;
+      const row: PollGroupResult = {
+        chatId: g.chatId,
+        chatName: g.chatName,
+        fetched: listed.counts.fetched,
+        added: addedNow,
+        refilled: listed.counts.refilled,
+        unchanged: Math.max(0, listed.counts.fetched - addedNow - listed.counts.ignored - listed.counts.dropped),
+        ignored: listed.counts.ignored,
+        dropped: listed.counts.dropped,
+        alertsAdded: newAlerts,
+      };
+      groups.push(row);
+      fetched += row.fetched;
+      added += row.added;
+      alertsAdded += row.alertsAdded;
+      const latest = store
+        .posts()
+        .filter((p) => p.chatId === g.chatId && p.sentAt)
+        .map((p) => p.sentAt)
+        .sort()
+        .at(-1) ?? cursor.byChat[g.chatId]?.lastSentAt ?? iso(at);
+      cursor.byChat[g.chatId] = { lastSentAt: latest };
+    } catch (e) {
+      // A write error (e.g. EACCES after a root apply) must not abort the poll: save the cursor, run
+      // health and the hourly re-score, and keep going with the other groups.
+      const code = codeOf(e);
+      console.error(JSON.stringify({ periskopePoll: "group-error", group: g.chatName, code }));
+      groups.push(emptyGroup(g.chatId, g.chatName, code));
     }
-    apiAnswered += 1;
-    if (listed.latestAt && (!latestApiAt || listed.latestAt > latestApiAt)) latestApiAt = listed.latestAt;
-    const afterStore = new PeriskopeStore(root);
-    const newAlerts = Math.max(0, afterStore.alerts().length - alertsBefore);
-    const addedNow = afterStore.posts().filter((p) => !beforeIds.has(p.messageId)).length;
-    const row: PollGroupResult = {
-      chatId: g.chatId,
-      chatName: g.chatName,
-      fetched: listed.counts.fetched,
-      added: addedNow,
-      refilled: listed.counts.refilled,
-      unchanged: Math.max(0, listed.counts.fetched - addedNow - listed.counts.ignored - listed.counts.dropped),
-      ignored: listed.counts.ignored,
-      dropped: listed.counts.dropped,
-      alertsAdded: newAlerts,
-    };
-    groups.push(row);
-    fetched += row.fetched;
-    added += row.added;
-    alertsAdded += row.alertsAdded;
-    const latest = store
-      .posts()
-      .filter((p) => p.chatId === g.chatId && p.sentAt)
-      .map((p) => p.sentAt)
-      .sort()
-      .at(-1) ?? cursor.byChat[g.chatId]?.lastSentAt ?? iso(at);
-    cursor.byChat[g.chatId] = { lastSentAt: latest };
   }
   cursor.lastRunAt = iso(at);
 
   // Webhook health (where the webhook is configured, and only if the API answered this poll): the silence check, then the
   // hourly gap report. Read-only against Periskope; a failure here never fails the poll.
   let health: PollResult["health"];
-  if (webhookOn && apiAnswered > 0) {
+  if (webhookOn && (apiAnswered > 0 || groups.some((g) => g.error))) {
     const webhookFetch = opts.webhookFetch ?? fetch;
     try {
       const h = await checkWebhookHealth({ root, env, now: at, apiKey, latestApiAt, silenceMs: opts.silenceMs, fetch: webhookFetch });

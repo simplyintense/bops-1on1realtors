@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { chownToStoreOwner } from "./store-owner.ts";
 import { FixtureCrm, type Fixture } from "../flow/source.ts";
 
 /**
@@ -11,6 +12,7 @@ import { FixtureCrm, type Fixture } from "../flow/source.ts";
 export function appendJsonl(file: string, line: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   appendFileSync(file, `${line}\n`, { mode: 0o600 });
+  chownToStoreOwner(file);
 }
 
 /** `(line) => appendJsonl(file, line)`, for DryRunOutbox's `append` or runDemoDay's `outboxAppend`. */
