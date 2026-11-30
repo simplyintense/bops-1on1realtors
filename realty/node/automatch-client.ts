@@ -92,6 +92,8 @@ type Brief = {
   beds: number | null;
   bedsMax: number | null;
   bathsMin: number | null;
+  /** Raw furnishing wording, when the body sent furnished_status or furnishing. */
+  furnishing: string | null;
   limit: number;
 };
 
@@ -239,6 +241,7 @@ function asksOf(brief: Brief, now: Date): AutomatchAsk[] {
     currency: brief.currency,
     type: brief.propertyType,
     listingType: brief.listingType,
+    ...(brief.furnishing ? { furnishing: brief.furnishing } : {}),
     lastSeenAt: now.toISOString(),
   }));
 }
@@ -627,6 +630,10 @@ function briefOf(b: Record<string, unknown>): Brief | { error: string } {
   if (limit === undefined || (limit !== null && (!Number.isInteger(limit) || limit < 1))) return { error: "limit must be a whole number, 1 or more." };
   if (budgetMin !== null && budgetMax !== null && budgetMin > budgetMax) return { error: "budget_min is more than budget_max." };
 
+  const rawFurnish = b.furnished_status ?? b.furnishing;
+  if (rawFurnish != null && typeof rawFurnish !== "string") return { error: "furnished_status must be a string." };
+  const furnishing = rawFurnish && rawFurnish.trim() ? rawFurnish.trim() : null;
+
   return {
     clientId,
     propertyType,
@@ -638,6 +645,7 @@ function briefOf(b: Record<string, unknown>): Brief | { error: string } {
     beds,
     bedsMax,
     bathsMin,
+    furnishing,
     limit: Math.min(limit ?? AUTOMATCH_DEFAULT_LIMIT, AUTOMATCH_MAX_LIMIT),
   };
 }
