@@ -750,7 +750,13 @@ export type KindOverride = {
   priority?: "low" | null;
   by?: string | null;
   at?: string;
+  /**
+   * Why staff set the override. Not a lead stores a FEEDBACK_REASONS id. Older rows keep the fixed line "Not a lead", and
+   * "Not a listing" is the queue's ignore. Matching reads the status, not this text.
+   */
   reason?: string | null;
+  /** A short note with a Not a lead reason. Optional, except when the reason is Other. Matching does not read it. */
+  note?: string | null;
 };
 
 /** Apply a stored override: optional side flip, then any field tags (area, type, shortlet, etc.). */

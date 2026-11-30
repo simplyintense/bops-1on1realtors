@@ -50,8 +50,14 @@ export const REASON_LABEL: Record<FeedbackReason, string> = {
   other: "Other",
 };
 
-/** The longest note an agent may write, in characters. */
+/** The longest note an agent may write on an outcome that doesn't require one, in characters. */
 export const NOTE_MAX = 300;
+
+/**
+ * The longest note on a required reason (Not a fit, Not a lead). About the same length as NOTE_MAX, and the one the
+ * desk's reason prompt enforces. A longer note is refused rather than cut.
+ */
+export const REASON_NOTE_MAX = 280;
 
 /**
  * What the listing and the ask were when the outcome was set, kept only for a reason (and only for an Automatch lead, where
@@ -130,9 +136,9 @@ export function applyStatus(rows: readonly StatusRow[], c: StatusChange): { rows
 }
 
 /** A note as stored: trimmed, and any phone number taken out (the record never holds one). Empty is null; too long is an error. */
-export function cleanNote(text: string): { ok: true; note: string | null } | { ok: false; error: string } {
+export function cleanNote(text: string, max = NOTE_MAX): { ok: true; note: string | null } | { ok: false; error: string } {
   const t = text.trim();
-  if (t.length > NOTE_MAX) return { ok: false, error: `note is at most ${NOTE_MAX} characters` };
+  if (t.length > max) return { ok: false, error: `note is at most ${max} characters` };
   return { ok: true, note: t ? scrubPhones(t) || null : null };
 }
 
@@ -143,9 +149,33 @@ export function scrubPhones(text: string): string {
 
 export type StatusPost = { requestId: string; listingKey: string; status: MatchStatus | null; reason?: FeedbackReason; note?: string };
 
+export type ParsedFeedback = { reason?: FeedbackReason; note: string | null };
+
+/**
+ * A reason and note from a POST body. `required` (Not a fit, Not a lead) means a chip must be one of FEEDBACK_REASONS, and
+ * Other needs a note. Otherwise the reason may be absent. The note is trimmed, phones are taken out, and over `noteMax` is
+ * refused. This does not decide what matching does with the reason.
+ */
+export function parseFeedback(reason: unknown, note: unknown, opts: { required: boolean; noteMax: number }): { ok: true; feedback: ParsedFeedback } | { ok: false; error: string } {
+  const missing = reason === undefined || reason === null || reason === "";
+  if (missing) {
+    if (opts.required) return { ok: false, error: "Pick a reason." };
+  } else if (!(FEEDBACK_REASONS as readonly unknown[]).includes(reason)) {
+    return { ok: false, error: `reason must be one of ${FEEDBACK_REASONS.join(", ")}` };
+  }
+  if (note !== undefined && note !== null && typeof note !== "string") return { ok: false, error: "note must be text" };
+  const cleaned = typeof note === "string" ? cleanNote(note, opts.noteMax) : { ok: true as const, note: null };
+  if (!cleaned.ok) return { ok: false, error: cleaned.error };
+  const picked = missing ? undefined : (reason as FeedbackReason);
+  if (opts.required && picked === "other" && !cleaned.note) return { ok: false, error: "A note is required when the reason is Other." };
+  return { ok: true, feedback: { ...(picked ? { reason: picked } : {}), note: cleaned.note } };
+}
+
 /**
  * The POST body: { requestId, listingKey, status, reason?, note? } with status one of MATCH_STATUSES, or null to clear (which
- * clears the feedback too, so a reason or note sent with null is dropped). reason is one of FEEDBACK_REASONS, or absent/null.
+ * clears the feedback too, so a reason or note sent with null is dropped). Not a fit requires a FEEDBACK_REASONS reason (and a
+ * note when it is Other); the note is at most REASON_NOTE_MAX characters. Any other outcome may omit the reason, and its note
+ * is at most NOTE_MAX. A reason that isn't one of FEEDBACK_REASONS is refused either way.
  */
 export function parseStatusPost(body: unknown): { ok: true; post: StatusPost } | { ok: false; error: string } {
   const b = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
@@ -158,19 +188,15 @@ export function parseStatusPost(body: unknown): { ok: true; post: StatusPost } |
   }
   const base: StatusPost = { requestId, listingKey: key, status: status as MatchStatus | null };
   if (status === null) return { ok: true, post: base };
-  const { reason, note } = b;
-  if (reason !== undefined && reason !== null && !(FEEDBACK_REASONS as readonly unknown[]).includes(reason)) {
-    return { ok: false, error: `reason must be one of ${FEEDBACK_REASONS.join(", ")}` };
-  }
-  if (note !== undefined && note !== null && typeof note !== "string") return { ok: false, error: "note must be text" };
-  const cleaned = typeof note === "string" ? cleanNote(note) : { ok: true as const, note: null };
-  if (!cleaned.ok) return { ok: false, error: cleaned.error };
+  const required = status === "not-a-fit";
+  const feedback = parseFeedback(b.reason, b.note, { required, noteMax: required ? REASON_NOTE_MAX : NOTE_MAX });
+  if (!feedback.ok) return feedback;
   return {
     ok: true,
     post: {
       ...base,
-      ...(reason ? { reason: reason as FeedbackReason } : {}),
-      ...(cleaned.note ? { note: cleaned.note } : {}),
+      ...(feedback.feedback.reason ? { reason: feedback.feedback.reason } : {}),
+      ...(feedback.feedback.note ? { note: feedback.feedback.note } : {}),
     },
   };
 }

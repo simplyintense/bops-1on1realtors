@@ -177,7 +177,7 @@ test("the route is idempotent: the same status again is a success with changed f
   assert.equal(again.status, 200);
   assert.equal(again.body.changed, false);
   assert.equal(store.matchStatuses()[0].by, AGENT, "the first setter stays");
-  assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit" }, OWNER, GATE, root)).body.changed, true);
+  assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit", reason: "wrong-area" }, OWNER, GATE, root)).body.changed, true);
   assert.equal(store.matchStatuses()[0].status, "not-a-fit");
   const cleared = await post({ requestId: a, listingKey: key, status: null }, OWNER, GATE, root);
   assert.equal(cleared.body.changed, true);
@@ -260,18 +260,26 @@ test("clearing the outcome clears its feedback with it", () => {
   assert.deepEqual(applyStatus(rows, { requestId: "r", listingKey: "k", status: null, by: AGENT, at: "t2" }).rows, []);
 });
 
-test("the POST body accepts a reason and a note; the reason must be one of the eight, the note at most 300 characters and no phone", () => {
-  const ok = { requestId: requestIdOf("msg-a"), listingKey: "url:https://example.com/x", status: "not-a-fit" };
-  assert.deepEqual(parseStatusPost({ ...ok, reason: "wrong-area", note: "  Too far out  " }), { ok: true, post: { ...ok, reason: "wrong-area", note: "Too far out" } });
-  assert.deepEqual(parseStatusPost({ ...ok, reason: null, note: "" }), { ok: true, post: ok }, "null and empty are no feedback");
-  assert.deepEqual(parseStatusPost(ok), { ok: true, post: ok }, "the one-tap body (no reason) still works");
-  assert.equal(parseStatusPost({ ...ok, reason: "cheap" }).ok, false);
-  assert.equal(parseStatusPost({ ...ok, note: 42 }).ok, false, "a note is text");
-  assert.equal(parseStatusPost({ ...ok, note: "x".repeat(301) }).ok, false, "over 300 characters");
-  assert.equal(parseStatusPost({ ...ok, note: "x".repeat(300) }).ok, true, "300 is the limit");
-  const phoned = parseStatusPost({ ...ok, note: "Call them on +1 868 555 0199 after 5" });
+test("the POST body accepts a reason and a note; Not a fit requires a reason, Other requires a note, and that note is at most 280 characters", () => {
+  const fit = { requestId: requestIdOf("msg-a"), listingKey: "url:https://example.com/x", status: "not-a-fit" as const };
+  const closed = { ...fit, status: "closed" as const };
+  assert.deepEqual(parseStatusPost({ ...fit, reason: "wrong-area", note: "  Too far out  " }), { ok: true, post: { ...fit, reason: "wrong-area", note: "Too far out" } });
+  assert.equal(parseStatusPost(fit).ok, false, "Not a fit with no reason is refused");
+  assert.equal(parseStatusPost({ ...fit, reason: null, note: "" }).ok, false);
+  assert.equal(parseStatusPost({ ...fit, reason: "other" }).ok, false, "Other needs a note");
+  assert.equal(parseStatusPost({ ...fit, reason: "other", note: "   " }).ok, false);
+  assert.deepEqual(parseStatusPost({ ...fit, reason: "other", note: "  Kept  " }), { ok: true, post: { ...fit, reason: "other", note: "Kept" } });
+  assert.equal(parseStatusPost({ ...fit, reason: "wrong-area", note: "x".repeat(281) }).ok, false, "over 280 characters");
+  assert.equal(parseStatusPost({ ...fit, reason: "wrong-area", note: "x".repeat(280) }).ok, true, "280 is the limit for Not a fit");
+  assert.deepEqual(parseStatusPost(closed), { ok: true, post: closed }, "another outcome may omit the reason");
+  assert.deepEqual(parseStatusPost({ ...closed, reason: null, note: "" }), { ok: true, post: closed });
+  assert.equal(parseStatusPost({ ...closed, note: "x".repeat(300) }).ok, true, "300 still fits an outcome that doesn't require a reason");
+  assert.equal(parseStatusPost({ ...closed, note: "x".repeat(301) }).ok, false);
+  assert.equal(parseStatusPost({ ...fit, reason: "cheap" }).ok, false);
+  assert.equal(parseStatusPost({ ...fit, reason: "wrong-area", note: 42 }).ok, false, "a note is text");
+  const phoned = parseStatusPost({ ...fit, reason: "wrong-area", note: "Call them on +1 868 555 0199 after 5" });
   assert.equal(phoned.ok && phoned.post.note, "Call them on [number] after 5", "a phone number never reaches the store");
-  assert.deepEqual(parseStatusPost({ ...ok, status: null, reason: "other", note: "gone" }), { ok: true, post: { ...ok, status: null } }, "clearing drops the feedback");
+  assert.deepEqual(parseStatusPost({ ...fit, status: null, reason: "other", note: "gone" }), { ok: true, post: { ...fit, status: null } }, "clearing drops the feedback");
 });
 
 test("the route stores the reason and note with the signed-in email and time, with no phone; a repeat is idempotent and clearing removes both", async () => {
@@ -293,12 +301,15 @@ test("the route stores the reason and note with the signed-in email and time, wi
   assert.deepEqual(store.matchStatuses(), []);
 });
 
-test("the route refuses a bad reason or a note over 300 characters, and writes nothing", async () => {
+test("the route refuses Not a fit with no reason, a bad reason, Other with no note, or a note over 280 characters, and writes nothing", async () => {
   const { root, a } = seeded();
   const key = listingKey(ALPHA);
+  assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit" }, AGENT, GATE, root)).status, 400);
   assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit", reason: "cheap" }, AGENT, GATE, root)).status, 400);
-  assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit", note: "x".repeat(301) }, AGENT, GATE, root)).status, 400);
-  assert.deepEqual(new PeriskopeStore(root).matchStatuses(), []);
+  assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit", reason: "other" }, AGENT, GATE, root)).status, 400);
+  assert.equal((await post({ requestId: a, listingKey: key, status: "not-a-fit", reason: "wrong-area", note: "x".repeat(281) }, AGENT, GATE, root)).status, 400);
+  assert.equal((await post({ requestId: a, listingKey: key, status: "contacted" }, AGENT, GATE, root)).status, 200, "Contacted still needs no reason");
+  assert.deepEqual(new PeriskopeStore(root).matchStatuses().map((r) => r.status), ["contacted"]);
 });
 
 test("the feedback reaches the desk's follow-ups only when it's set; a plain follow-up has no reason or note keys", () => {

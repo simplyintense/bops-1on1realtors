@@ -271,9 +271,10 @@ test("the statuses: the three old values stay valid, and viewing-booked and alre
   assert.equal(STATUS_LABEL["viewing-booked"], "Viewing booked");
   assert.equal(STATUS_LABEL["already-in-touch"], "Already in touch");
   for (const s of MATCH_STATUSES) {
-    const parsed = parseStatusPost({ requestId: RID, listingKey: KEY, status: s });
+    const parsed = parseStatusPost({ requestId: RID, listingKey: KEY, status: s, ...(s === "not-a-fit" ? { reason: "wrong-area" } : {}) });
     assert.ok(parsed.ok, s);
   }
+  assert.equal(parseStatusPost({ requestId: RID, listingKey: KEY, status: "not-a-fit" }).ok, false, "Not a fit needs a reason");
   assert.equal(parseStatusPost({ requestId: RID, listingKey: KEY, status: "bogus" }).ok, false);
 });
 
@@ -583,7 +584,7 @@ test("the route still refuses what isn't on the desk or in an Automatch lead", a
   assert.equal((await route({ requestId: "ffffffffffffffffffffffff", listingKey: KEY, status: "contacted" }, OWNER, root, seam)).status, 404);
 });
 
-test("opening WhatsApp does not record a status; only Yes I sent it or Not a fit POSTs, and only when there is no follow yet", () => {
+test("opening WhatsApp does not record a status; Yes I sent it saves Contacted, and Not a fit asks for a reason first", () => {
   const src = readFileSync(new URL("../../app/realty/desk/open-whatsapp.tsx", import.meta.url), "utf8");
   assert.match(src, /Did you send it\?/);
   assert.match(src, /Yes, I sent it/);
@@ -591,10 +592,12 @@ test("opening WhatsApp does not record a status; only Yes I sent it or Not a fit
   assert.match(src, /Not yet/);
   assert.match(src, /hasFollow/);
   assert.match(src, /save\("contacted"\)/);
-  assert.match(src, /save\("not-a-fit"\)/);
+  assert.match(src, /ReasonPrompt/);
+  assert.match(src, /setFit\(true\)/);
+  assert.match(src, /save\("not-a-fit",/);
+  assert.doesNotMatch(src, /onClick=\{\(\) => save\("not-a-fit"\)\}/);
   assert.doesNotMatch(src, /onClick=\{[^}]*fetch/);
   assert.match(src, /onClick=\{\(\) => setAsk\(true\)\}/);
-  assert.doesNotMatch(src, /FEEDBACK_REASONS|reason:/);
   const cards = readFileSync(new URL("../../app/realty/desk/lead-cards.tsx", import.meta.url), "utf8");
   assert.match(cards, /OpenWhatsApp/);
   assert.match(cards, /hasFollow=\{c\.follow != null\}/);

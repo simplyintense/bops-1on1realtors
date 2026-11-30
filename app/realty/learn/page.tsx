@@ -6,6 +6,9 @@ import { listOpenQuestions } from "@/realty/node/open-questions.ts";
 import { PeriskopeStore } from "@/realty/node/periskope-store.ts";
 import { agentFeedbackSummary } from "@/realty/flow/agent-feedback.ts";
 import { FLAG_REASON_LABELS, FLAG_SOURCE_LABELS } from "@/realty/flow/flag-match.ts";
+import { REASON_LABEL, scrubPhones } from "@/realty/flow/match-status.ts";
+import { pendingReasonReviews } from "@/realty/node/reason-review.ts";
+import { ReasonReviewActions } from "./reason-review-actions";
 import { queueLine } from "@/realty/flow/learn-view.ts";
 import { AREAS } from "@/realty/extract.ts";
 import { viewer } from "../viewer";
@@ -46,6 +49,7 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
   });
   const questions = listOpenQuestions(root);
   const told = owner ? agentFeedbackSummary(new PeriskopeStore(periskopeRoot()).matchStatuses()) : null;
+  const pending = owner ? pendingReasonReviews(root) : [];
   const pastRows: PastRow[] = past.map((t) => ({
     ...t,
     when: t.taughtAt ? dateAst(t.taughtAt) : "",
@@ -147,6 +151,37 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
           <PastAnswers rows={pastRows} teacher={teacher} />
           <PaginationBar path="/realty/learn" raw={raw} window={pastWindow} param="pastPage" />
         </>
+      ) : null}
+
+      {owner ? (
+        <section>
+          <h2 className="mt-12 text-xl font-semibold">Reasons to review</h2>
+          <p className="rt-muted mt-2 text-sm">
+            Not a fit and Not a lead reasons from the desk, waiting for an owner. Approve keeps the reason on record here. It does
+            not change how matches are scored. Dismiss drops it from this list. Times are AST.
+          </p>
+          {pending.length === 0 ? <p className="rt-muted mt-3">Nothing waiting.</p> : null}
+          <ol className="mt-4 grid gap-3">
+            {pending.map((item) => (
+              <li key={item.id} className="rt-card grid gap-1 p-4 text-sm">
+                <p>
+                  <span className="font-medium">{item.kind === "not-a-fit" ? "Not a fit" : "Not a lead"}</span>
+                  {" · "}
+                  {REASON_LABEL[item.reason]}
+                  {item.context.listingTitle ? ` · ${item.context.listingTitle}` : ""}
+                </p>
+                {item.context.requestLine ? <p className="rt-muted text-xs">Request: {item.context.requestLine}</p> : null}
+                {item.context.listingArea ? <p className="rt-muted text-xs">Listing in {item.context.listingArea}</p> : null}
+                {item.context.askArea && !item.context.requestLine ? <p className="rt-muted text-xs">Ask in {item.context.askArea}</p> : null}
+                {item.note ? <p className="whitespace-pre-wrap">{scrubPhones(item.note)}</p> : null}
+                <p className="rt-muted text-xs">
+                  {item.by ?? "Signed in"} · {dateAst(item.at)}
+                </p>
+                <ReasonReviewActions id={item.id} />
+              </li>
+            ))}
+          </ol>
+        </section>
       ) : null}
 
       {told ? (
