@@ -7,6 +7,7 @@ import { photoIndex } from "@/realty/node/listing-media.ts";
 import { viewer } from "../../viewer";
 import { PhotoThumbs } from "../../photo-thumbs";
 import { staffMayOpen } from "../../staff-pages";
+import { furnishingLabel, parseFurnishing } from "@/realty/flow/furnishing.ts";
 import { periskopeRoot } from "@/realty/node/periskope-root.ts";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,7 @@ export default async function PostDetailPage({ params }: { params: Promise<{ mes
     ["Beds", post.beds != null ? String(post.beds) : ""],
     ["Baths", post.baths != null ? String(post.baths) : ""],
     ["Type", post.type ?? ""],
+    ["Furnishing", furnishingLabel(parseFurnishing([post.notes, post.originalText].filter(Boolean).join("\n")))],
     ["Buy or rent", post.intent ?? post.listingType ?? ""],
     ["Property class", post.propertyClass ?? ""],
     ["Parsed notes", post.notes ?? ""],

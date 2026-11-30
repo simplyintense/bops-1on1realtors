@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { askBudgetLabel } from "@/realty/flow/automatch.ts";
+import { furnishingLabel, parseFurnishing } from "@/realty/flow/furnishing.ts";
 import { parseOwnerAgentFilter, type AgentAssignmentCount } from "@/realty/flow/automatch-scope.ts";
 import { listingPriceLabel } from "@/realty/flow/live-match.ts";
 import { dateAst } from "@/realty/node/group-posts.ts";
@@ -24,6 +25,11 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Automatch · 1on1 Realtors staff", robots: { index: false, follow: false } };
 
 const beds = (n: number | null) => (n == null ? null : `${n} bed${n === 1 ? "" : "s"}`);
+/** The Desk furnishing label, or null when the wording is missing or unknown (so the card stays uncluttered). */
+const furnishLine = (raw: string | null | undefined) => {
+  const kind = parseFurnishing(raw);
+  return kind === "unknown" ? null : furnishingLabel(kind);
+};
 
 export default async function Automatch({ searchParams }: { searchParams: Promise<QueryParams> }) {
   const { email } = await viewer();
@@ -157,8 +163,10 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
 function PairCard({ r }: { r: AutomatchRow }) {
   const a = r.ask;
   const l = r.listing;
-  const askLine = [a.area, beds(a.beds), a.type].filter(Boolean).join(" · ");
-  const listingLine = [l.area, listingPriceLabel(l) ?? "No price listed", beds(l.beds)].filter(Boolean).join(" · ");
+  const askFurnish = furnishLine(a.furnishing);
+  const listingFurnish = furnishLine(l.furnishing);
+  const askLine = [a.area, beds(a.beds), a.type, askFurnish].filter(Boolean).join(" · ");
+  const listingLine = [l.area, listingPriceLabel(l) ?? "No price listed", beds(l.beds), listingFurnish].filter(Boolean).join(" · ");
   return (
     <li className="rt-card grid gap-4 p-4 md:grid-cols-[1fr_1fr_auto]">
       <div>

@@ -55,6 +55,8 @@ export type AutomatchRow = {
     type: string | null;
     /** The listing's street address from the CRM, or null. */
     address: string | null;
+    /** Raw furnishing from the CRM (`furnished_status`), or null. Parsed for the Desk label. */
+    furnishing?: string | null;
     /** The holding agent's name; "agent #id" when the id is known but not named; null when unassigned. */
     agentName: string | null;
     /** The holding agent's CRM id; null when unassigned (the office's). */
@@ -198,6 +200,7 @@ function rowOf(p: AutomatchGroup, d: SearchRow | undefined, names: Map<number, s
       beds: p.listing.beds || null,
       type: listingTypeWord(p.listing.title, p.listing.propertyKind),
       address: p.listing.address || null,
+      furnishing: p.listing.furnishing ?? null,
       agentName: holder == null ? null : (names.get(holder) ?? `agent #${holder}`),
       agentId: holder,
       fingerprint: listingFingerprint(p.listing),

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  FURNISHING_FFE_VS_FF_PENALTY,
+  FURNISHING_LABELS,
   FURNISHING_MISMATCH_PENALTY,
+  furnishingLabel,
   furnishingMismatchPenalty,
   parseFurnishing,
 } from "../flow/furnishing.ts";
@@ -23,7 +26,6 @@ test("parseFurnishing: furnished, fully furnished, and standalone FF", () => {
   assert.equal(parseFurnishing("ff preferred"), "furnished");
   assert.equal(parseFurnishing("Looking for an FF 2-bed"), "furnished");
   assert.equal(parseFurnishing("F/F apartment"), "furnished");
-  assert.equal(parseFurnishing("F/F/E"), "furnished");
   assert.equal(parseFurnishing("full furnished"), "furnished");
 });
 
@@ -56,20 +58,20 @@ test("parseFurnishing: semi, partly, partially, and standalone SS", () => {
   assert.equal(parseFurnishing("part furnished"), "semi");
 });
 
-test("parseFurnishing: empty, unknown, and ambiguous wording is unknown", () => {
+test("parseFurnishing: empty and no signal is unknown; more than one state is flexible", () => {
   assert.equal(parseFurnishing(null), "unknown");
   assert.equal(parseFurnishing(""), "unknown");
   assert.equal(parseFurnishing("   "), "unknown");
   assert.equal(parseFurnishing("parking, pool, pets ok"), "unknown");
-  assert.equal(parseFurnishing("furnished or unfurnished"), "unknown");
-  assert.equal(parseFurnishing("unfurnished / furnished"), "unknown");
-  assert.equal(parseFurnishing("semi-furnished or unfurnished"), "unknown");
-  assert.equal(parseFurnishing("UF or SF"), "unknown");
-  assert.equal(parseFurnishing("FF or SF"), "unknown");
-  assert.equal(parseFurnishing("ff/sf in the usual west"), "unknown");
-  assert.equal(parseFurnishing("UF/Semi or FF"), "unknown");
-  assert.equal(parseFurnishing("fully furnished or semi furnished"), "unknown");
   assert.equal(parseFurnishing("some furniture"), "unknown");
+  assert.equal(parseFurnishing("furnished or unfurnished"), "flexible");
+  assert.equal(parseFurnishing("unfurnished / furnished"), "flexible");
+  assert.equal(parseFurnishing("semi-furnished or unfurnished"), "flexible");
+  assert.equal(parseFurnishing("UF or SF"), "flexible");
+  assert.equal(parseFurnishing("FF or SF"), "flexible");
+  assert.equal(parseFurnishing("ff/sf in the usual west"), "flexible");
+  assert.equal(parseFurnishing("UF/Semi or FF"), "flexible");
+  assert.equal(parseFurnishing("fully furnished or semi furnished"), "flexible");
 });
 
 test("parseFurnishing: FF and SS are standalone; OFF does not count as FF; SF after a number is square feet", () => {
@@ -85,11 +87,11 @@ test("furnishingMismatchPenalty: rental mismatch is 10 either way; same-state, s
   const mixed = furnishingMismatchPenalty("rent", "furnished", "Unfurnished");
   assert.equal(mixed.points, FURNISHING_MISMATCH_PENALTY);
   assert.equal(mixed.points, 10);
-  assert.equal(mixed.text, "furnished ask vs unfurnished listing");
+  assert.equal(mixed.text, "FF ask vs UF listing");
 
   const otherWay = furnishingMismatchPenalty("rent", "not furnished", "Fully furnished");
   assert.equal(otherWay.points, 10);
-  assert.equal(otherWay.text, "unfurnished ask vs furnished listing");
+  assert.equal(otherWay.text, "UF ask vs FF listing");
 
   assert.equal(furnishingMismatchPenalty("rent", "FF", "fully furnished").points, 0, "furnished to furnished");
   assert.equal(furnishingMismatchPenalty("rent", "unfurnished", "unfurnished").points, 0, "unfurnished to unfurnished");
@@ -143,9 +145,9 @@ test("scorePair: a rental furnished/unfurnished mismatch drops 10 below the same
   assert.equal(mixed.score, 90);
   assert.equal(otherWay.score, 90);
   assert.equal(same.score - mixed.score, 10);
-  assert.match(mixed.reason, /furnished ask vs unfurnished listing/);
-  assert.match(otherWay.reason, /unfurnished ask vs furnished listing/);
-  assert.doesNotMatch(same.reason, /furnished ask vs unfurnished|unfurnished ask vs furnished/);
+  assert.match(mixed.reason, /FF ask vs UF listing/);
+  assert.match(otherWay.reason, /UF ask vs FF listing/);
+  assert.doesNotMatch(same.reason, /FF ask vs UF|UF ask vs FF/);
 });
 
 test("scorePair: unknown, semi, and sales do not change the score", () => {
@@ -178,13 +180,67 @@ test("askOf: notes and original text are the ask's furnishing wording", () => {
 test("parseFurnishing: wording from the rental-demand pull is read correctly", () => {
   assert.equal(parseFurnishing("Looking for a 2 bed REntal in glencoe or nearby for $7K FF."), "furnished");
   assert.equal(parseFurnishing("*RENTAL SEARCH:* / Looking for a FF 1-bed unit for an expat in POS. / Budget up to $8k."), "furnished");
-  assert.equal(parseFurnishing("F/F/E Westmoorings apartment"), "furnished");
+  assert.equal(parseFurnishing("F/F/E Westmoorings apartment"), "ffe");
   assert.equal(parseFurnishing("Good Morning everyone I’m looking for an UF 3 bedroom *house* in Cunupia. Must be *modern*. Budget $7000"), "unfurnished");
   assert.equal(parseFurnishing("Looking for a 2 bedroom unfurnished in st james. Budget $4500.00/$5000.00"), "unfurnished");
   assert.equal(parseFurnishing("RENTAL SEARCH / Looking for a Semi Furnished apartment, townhouse or house up to $10,500"), "semi");
-  assert.equal(parseFurnishing("3 br, sf or uf unit"), "unknown");
-  assert.equal(parseFurnishing("Urgently looking for a 2 bedroom apartment / FF or SF / $5500- $6000"), "unknown");
-  assert.equal(parseFurnishing("Good morning looking for a 2 bed kid friendly ff/sf in the usual west, early diego, glencoe areas. Budget $5500"), "unknown");
-  assert.equal(parseFurnishing("Looking for a 2 bedroom fully furnished or semi furnished apartment for 2 young ladies."), "unknown");
+  assert.equal(parseFurnishing("3 br, sf or uf unit"), "flexible");
+  assert.equal(parseFurnishing("Urgently looking for a 2 bedroom apartment / FF or SF / $5500- $6000"), "flexible");
+  assert.equal(parseFurnishing("Good morning looking for a 2 bed kid friendly ff/sf in the usual west, early diego, glencoe areas. Budget $5500"), "flexible");
+  assert.equal(parseFurnishing("Looking for a 2 bedroom fully furnished or semi furnished apartment for 2 young ladies."), "flexible");
   assert.equal(parseFurnishing("Commercial Rental Search / Looking for Commercial Building 10,000 to 25,000 sf of office space"), "unknown");
+});
+
+test("parseFurnishing: FFE is its own kind, distinct from FF", () => {
+  assert.equal(parseFurnishing("FFE"), "ffe");
+  assert.equal(parseFurnishing("F/F/E"), "ffe");
+  assert.equal(parseFurnishing("F.F.E"), "ffe");
+  assert.equal(parseFurnishing("FF/E"), "ffe");
+  assert.equal(parseFurnishing("FF | FE"), "ffe");
+  assert.equal(parseFurnishing("FF|FE"), "ffe");
+  assert.equal(parseFurnishing("fully furnished and equipped"), "ffe");
+  assert.equal(parseFurnishing("fully furnished & equipped"), "ffe");
+  assert.equal(parseFurnishing("furnished and equipped"), "ffe");
+  assert.equal(parseFurnishing("fully equipped and furnished"), "ffe");
+  assert.equal(parseFurnishing("Fully furnished, fully equipped 2 bed"), "ffe", "fully equipped next to fully furnished is FFE");
+  assert.equal(parseFurnishing("FF, fully equipped"), "ffe");
+  assert.equal(parseFurnishing("fully equipped kitchen, no other details"), "unknown", "fully equipped alone is not FFE");
+  assert.equal(parseFurnishing("F/F apartment"), "furnished", "plain F/F stays FF");
+  assert.equal(parseFurnishing("FF or FFE"), "flexible");
+  assert.equal(furnishingLabel("ffe"), "FFE · Fully furnished & equipped");
+  assert.equal(FURNISHING_LABELS.furnished, "FF · Fully furnished");
+  assert.equal(FURNISHING_LABELS.semi, "SF · Semi-furnished");
+  assert.equal(FURNISHING_LABELS.unfurnished, "UF · Unfurnished");
+});
+
+test("furnishingMismatchPenalty: FFE listing satisfies an FF ask; FFE ask vs FF is 3; FFE vs UF is 10", () => {
+  assert.equal(FURNISHING_FFE_VS_FF_PENALTY, 3);
+  const satisfied = furnishingMismatchPenalty("rent", "FF", "F/F/E");
+  assert.equal(satisfied.points, 0, "FFE listing satisfies an FF ask");
+  assert.equal(satisfied.text, null);
+  const short = furnishingMismatchPenalty("rent", "fully furnished and equipped", "Fully furnished");
+  assert.equal(short.points, 3);
+  assert.equal(short.text, "FFE ask vs FF listing");
+  const vsUf = furnishingMismatchPenalty("rent", "FFE", "unfurnished");
+  assert.equal(vsUf.points, 10);
+  assert.equal(vsUf.text, "FFE ask vs UF listing");
+  const ufVsFfe = furnishingMismatchPenalty("rent", "UF", "furnished and equipped");
+  assert.equal(ufVsFfe.points, 10);
+  assert.equal(ufVsFfe.text, "UF ask vs FFE listing");
+  assert.equal(furnishingMismatchPenalty("rent", "FFE", "F/F/E").points, 0, "FFE to FFE");
+  assert.equal(furnishingMismatchPenalty("rent", "FFE", "SF").points, 0);
+  assert.equal(furnishingMismatchPenalty("rent", "FF or SF", "unfurnished").points, 0, "flexible is no penalty");
+});
+
+test("scorePair: FFE vs FF is a 3-point drop; FFE vs UF is 10; FF ask vs FFE listing stays 100", () => {
+  const ffFf = score({ furnishing: "FF" }, { furnishing: "fully furnished" });
+  const ffFfe = score({ furnishing: "FF" }, { furnishing: "F/F/E" });
+  const ffeFf = score({ furnishing: "fully furnished and equipped" }, { furnishing: "FF" });
+  const ffeUf = score({ furnishing: "FFE" }, { furnishing: "unfurnished" });
+  assert.equal(ffFf.score, 100);
+  assert.equal(ffFfe.score, 100, "FFE listing satisfies an FF ask");
+  assert.equal(ffeFf.score, 97);
+  assert.match(ffeFf.reason, /FFE ask vs FF listing/);
+  assert.equal(ffeUf.score, 90);
+  assert.match(ffeUf.reason, /FFE ask vs UF listing/);
 });

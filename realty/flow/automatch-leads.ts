@@ -1,4 +1,5 @@
 import { bandOf } from "./automatch.ts";
+import { furnishingLabel, parseFurnishing } from "./furnishing.ts";
 import { isUsd, moneyWithTtd, shortMoney } from "./fx.ts";
 import { followUpsOf, isHidden, type FollowUp, type StatusRow } from "./match-status.ts";
 import { shortListingTitle } from "./listing-title.ts";
@@ -50,6 +51,8 @@ export type LeadInput = {
     senderPhone: string;
     /** The contact's WhatsApp message as posted (no group name). Used to check the words in the suggested reply, and quoted by the alert. */
     originalText?: string | null;
+    /** Raw furnishing from the ask (notes or brief), or null. */
+    furnishing?: string | null;
   };
   listing: {
     /** The CRM title as it came; the cards and messages show shortListingTitle of it (with the fields below). */
@@ -66,6 +69,8 @@ export type LeadInput = {
     beds?: number | null;
     type?: string | null;
     address?: string | null;
+    /** Raw furnishing from the CRM, or null. */
+    furnishing?: string | null;
   };
 };
 
@@ -91,6 +96,9 @@ export type LeadCardView = {
   ask: string;
   sender: { name: string | null; firm: string | null; phone: string };
   listing: { title: string; url: string | null; price: string | null; agent: string };
+  /** Desk furnishing labels, when the ask or listing has a known or flexible state. */
+  askFurnishing?: string | null;
+  listingFurnishing?: string | null;
   reason: string;
   /** The suggested opening message, framed as a lead from Miles (the 1on1 office). */
   message: string;
@@ -220,6 +228,11 @@ function budgetPlain(budget: number, currency: string, listingType: "sale" | "re
 }
 
 /** The ask in plain words: "Looking to buy a 3-bed townhouse in Maraval, around TT$4.3m". */
+function furnishLine(raw: string | null | undefined): string | null {
+  const kind = parseFurnishing(raw);
+  return kind === "unknown" ? null : furnishingLabel(kind);
+}
+
 export function askLine(a: LeadInput["ask"]): string {
   const what = placeWords(a.beds, a.type, true);
   const budget = a.budget != null ? `, ${budgetPlain(a.budget, a.currency, a.listingType)}` : "";
@@ -335,6 +348,8 @@ export function leadsView(
       ask: askLine(r.ask),
       sender: { name: r.ask.senderName, firm: r.ask.firm, phone: r.ask.senderPhone },
       listing: { title: shortListingTitle(r.listing), url: r.listing.url, price: listingPriceText(r.listing, r.ask.listingType), agent: r.listing.agentId == null ? "Office" : (r.listing.agentName ?? "Agent") },
+      askFurnishing: furnishLine(r.ask.furnishing ?? r.ask.originalText),
+      listingFurnishing: furnishLine(r.listing.furnishing),
       reason: r.reason,
       message,
       waUrl: waUrlFor(r.ask.senderPhone, message),
