@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  FURNISHING_FFE_VS_FF_PENALTY,
   FURNISHING_LABELS,
   FURNISHING_MISMATCH_PENALTY,
   furnishingLabel,
@@ -83,14 +82,14 @@ test("parseFurnishing: FF and SS are standalone; OFF does not count as FF; SF af
   assert.equal(parseFurnishing("2000sf warehouse"), "unknown");
 });
 
-test("furnishingMismatchPenalty: rental mismatch is 10 either way; same-state, semi, unknown and sales are 0", () => {
+test("furnishingMismatchPenalty: rental mismatch is 15 either way; same-state, semi, unknown and sales are 0", () => {
   const mixed = furnishingMismatchPenalty("rent", "furnished", "Unfurnished");
   assert.equal(mixed.points, FURNISHING_MISMATCH_PENALTY);
-  assert.equal(mixed.points, 10);
+  assert.equal(mixed.points, 15);
   assert.equal(mixed.text, "FF ask vs UF listing");
 
   const otherWay = furnishingMismatchPenalty("rent", "not furnished", "Fully furnished");
-  assert.equal(otherWay.points, 10);
+  assert.equal(otherWay.points, 15);
   assert.equal(otherWay.text, "UF ask vs FF listing");
 
   assert.equal(furnishingMismatchPenalty("rent", "FF", "fully furnished").points, 0, "furnished to furnished");
@@ -134,7 +133,7 @@ const LISTING = (over: Partial<Listing> = {}): Listing => ({
 const score = (ask: Partial<AutomatchAsk>, listing: Partial<Listing>) =>
   scorePair(ASK(ask), LISTING(listing), { areaRelation: "same", now: NOW });
 
-test("scorePair: a rental furnished/unfurnished mismatch drops 10 below the same pair when both are furnished", () => {
+test("scorePair: a rental furnished/unfurnished mismatch drops 15 below the same pair when both are furnished", () => {
   const same = score({ furnishing: "fully furnished" }, { furnishing: "Fully furnished" });
   const mixed = score({ furnishing: "fully furnished" }, { furnishing: "Unfurnished" });
   const otherWay = score({ furnishing: "unfurnished" }, { furnishing: "FF" });
@@ -142,9 +141,9 @@ test("scorePair: a rental furnished/unfurnished mismatch drops 10 below the same
 
   assert.equal(same.score, 100);
   assert.equal(unfurnishedSame.score, 100, "unfurnished to unfurnished stays as today");
-  assert.equal(mixed.score, 90);
-  assert.equal(otherWay.score, 90);
-  assert.equal(same.score - mixed.score, 10);
+  assert.equal(mixed.score, 85);
+  assert.equal(otherWay.score, 85);
+  assert.equal(same.score - mixed.score, 15);
   assert.match(mixed.reason, /FF ask vs UF listing/);
   assert.match(otherWay.reason, /UF ask vs FF listing/);
   assert.doesNotMatch(same.reason, /FF ask vs UF|UF ask vs FF/);
@@ -213,34 +212,33 @@ test("parseFurnishing: FFE is its own kind, distinct from FF", () => {
   assert.equal(FURNISHING_LABELS.unfurnished, "UF · Unfurnished");
 });
 
-test("furnishingMismatchPenalty: FFE listing satisfies an FF ask; FFE ask vs FF is 3; FFE vs UF is 10", () => {
-  assert.equal(FURNISHING_FFE_VS_FF_PENALTY, 3);
+test("furnishingMismatchPenalty: FF and FFE score the same both ways; FFE vs UF is 15", () => {
   const satisfied = furnishingMismatchPenalty("rent", "FF", "F/F/E");
-  assert.equal(satisfied.points, 0, "FFE listing satisfies an FF ask");
+  assert.equal(satisfied.points, 0, "FFE listing vs FF ask");
   assert.equal(satisfied.text, null);
   const short = furnishingMismatchPenalty("rent", "fully furnished and equipped", "Fully furnished");
-  assert.equal(short.points, 3);
-  assert.equal(short.text, "FFE ask vs FF listing");
+  assert.equal(short.points, 0, "FFE ask vs FF listing");
+  assert.equal(short.text, null);
   const vsUf = furnishingMismatchPenalty("rent", "FFE", "unfurnished");
-  assert.equal(vsUf.points, 10);
+  assert.equal(vsUf.points, 15);
   assert.equal(vsUf.text, "FFE ask vs UF listing");
   const ufVsFfe = furnishingMismatchPenalty("rent", "UF", "furnished and equipped");
-  assert.equal(ufVsFfe.points, 10);
+  assert.equal(ufVsFfe.points, 15);
   assert.equal(ufVsFfe.text, "UF ask vs FFE listing");
   assert.equal(furnishingMismatchPenalty("rent", "FFE", "F/F/E").points, 0, "FFE to FFE");
   assert.equal(furnishingMismatchPenalty("rent", "FFE", "SF").points, 0);
   assert.equal(furnishingMismatchPenalty("rent", "FF or SF", "unfurnished").points, 0, "flexible is no penalty");
 });
 
-test("scorePair: FFE vs FF is a 3-point drop; FFE vs UF is 10; FF ask vs FFE listing stays 100", () => {
+test("scorePair: FF and FFE score the same both ways; FFE vs UF drops 15", () => {
   const ffFf = score({ furnishing: "FF" }, { furnishing: "fully furnished" });
   const ffFfe = score({ furnishing: "FF" }, { furnishing: "F/F/E" });
   const ffeFf = score({ furnishing: "fully furnished and equipped" }, { furnishing: "FF" });
   const ffeUf = score({ furnishing: "FFE" }, { furnishing: "unfurnished" });
   assert.equal(ffFf.score, 100);
-  assert.equal(ffFfe.score, 100, "FFE listing satisfies an FF ask");
-  assert.equal(ffeFf.score, 97);
-  assert.match(ffeFf.reason, /FFE ask vs FF listing/);
-  assert.equal(ffeUf.score, 90);
+  assert.equal(ffFfe.score, 100, "FFE listing vs FF ask");
+  assert.equal(ffeFf.score, 100, "FFE ask vs FF listing");
+  assert.doesNotMatch(ffeFf.reason, /FFE ask vs FF listing/);
+  assert.equal(ffeUf.score, 85);
   assert.match(ffeUf.reason, /FFE ask vs UF listing/);
 });

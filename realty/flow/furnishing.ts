@@ -7,17 +7,15 @@
  * hard state, and none when both sides are semi. Unknown, null, or flexible wording that names more
  * than one state ("FF or SF", "UF or SF", "furnished or unfurnished") is no penalty.
  *
- * FFE (fully furnished and equipped) is its own kind, distinct from FF. An FFE listing satisfies an
- * FF ask (no penalty). An FFE ask vs a plain FF listing takes off 3 (FURNISHING_FFE_VS_FF_PENALTY).
- * FFE vs UF is the same 10-point hard mismatch as FF vs UF.
+ * FFE (fully furnished and equipped) is its own kind, distinct from FF, for labels and parsing.
+ * For scoring, FF and FFE are the same both ways (no penalty either direction). FF/FFE vs UF is a
+ * 15-point hard mismatch, either direction.
  */
 
 export type FurnishKind = "furnished" | "ffe" | "unfurnished" | "semi" | "flexible" | "unknown";
 
 /** Points taken off a rental score when one side is furnished/FFE and the other is unfurnished. */
-export const FURNISHING_MISMATCH_PENALTY = 10;
-/** Points taken off when the ask is FFE and the listing is only FF (the listing lacks the equipped part). */
-export const FURNISHING_FFE_VS_FF_PENALTY = 3;
+export const FURNISHING_MISMATCH_PENALTY = 15;
 
 /** Desk labels for the four categories, plus Flexible and Unknown. */
 export const FURNISHING_LABELS: Record<FurnishKind, string> = {
@@ -115,9 +113,8 @@ function isHard(k: FurnishKind): k is "furnished" | "ffe" | "unfurnished" {
 }
 
 /**
- * The rental-only deduction. Sales, unknown, flexible, semi on either side, same-state, and an FF
- * ask vs an FFE listing are 0. An FFE ask vs a plain FF listing is 3. Furnished/FFE vs unfurnished
- * (either direction) is 10.
+ * The rental-only deduction. Sales, unknown, flexible, semi on either side, same-state, and FF vs
+ * FFE either way are 0. Furnished/FFE vs unfurnished (either direction) is 15.
  */
 export function furnishingMismatchPenalty(
   listingType: "sale" | "rent",
@@ -131,10 +128,10 @@ export function furnishingMismatchPenalty(
     return { points: 0, text: null };
   }
   if (ask === listing) return { points: 0, text: null };
-  if (ask === "ffe" && listing === "furnished") {
-    return { points: FURNISHING_FFE_VS_FF_PENALTY, text: "FFE ask vs FF listing" };
+  // FF and FFE score the same both ways.
+  if ((ask === "furnished" || ask === "ffe") && (listing === "furnished" || listing === "ffe")) {
+    return { points: 0, text: null };
   }
-  if (ask === "furnished" && listing === "ffe") return { points: 0, text: null };
   if (isHard(ask) && isHard(listing)) {
     return { points: FURNISHING_MISMATCH_PENALTY, text: `${HARD[ask]} ask vs ${HARD[listing]} listing` };
   }
