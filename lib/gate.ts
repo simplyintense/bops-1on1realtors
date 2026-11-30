@@ -172,6 +172,7 @@ export const AGENT_APIS: readonly ApiRule[] = [
   { methods: ["POST"], match: (p) => p === "/api/realty/match-status" },
   // "Not a lead" on a desk card: the route only marks what the agent may see on their own desk (realty/node/not-a-lead.ts).
   { methods: ["POST"], match: (p) => p === "/api/realty/not-a-lead" },
+  // Approve and dismiss on Teach (/api/realty/learn/reason-review) are not here: owners only, checked by ownerAccess.
   // "Test how the desk reads this" on the teach page: any signed-in staff member; nothing is saved (realty/node/learn-actions.ts previewText).
   { methods: ["POST"], match: (p) => p === "/api/realty/learn/preview" },
   // The guided tour marks itself seen (realty/node/tour-seen.ts).

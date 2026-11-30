@@ -14,8 +14,8 @@ import { leadLabel } from "./copy";
  * firm and number as the store has them), why it fits, the 1on1 listing, a suggested opening message from Miles, an "Open in
  * WhatsApp" link (a plain wa.me anchor, opened in the agent's own browser; nothing is sent from here). When the pair has no
  * outcome yet, opening WhatsApp then asks the agent to confirm they sent it or mark Not a fit; the open itself does not record
- * Contacted. Outcome buttons are saved to Bops's own record only, with an optional reason and note once an outcome is set. A
- * card with no outcome two hours after its match is labelled Stale. "Needs attention" keeps only cards whose Auto-Match alert
+ * Contacted. Not a fit asks for a reason before it saves. Outcome buttons are saved to Bops's own record only. Once an outcome is
+ * set, an optional reason and note can still be added. A card with no outcome two hours after its match is labelled Stale. "Needs attention" keeps only cards whose Auto-Match alert
  * went out and that still have no outcome. The Stale label is unchanged.
  *
  * Each card has an id (leadCardId), so a link to /realty/desk#<id> (the admin digest's feedback links) opens the page at that card:

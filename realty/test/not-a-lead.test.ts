@@ -8,7 +8,7 @@ import { askOf, excludedDemand, type DemandRow } from "../flow/automatch.ts";
 import type { LiveRequest } from "../flow/live-match.ts";
 import { NOT_CONNECTED, type CrmSeam } from "../flow/crm-seam.ts";
 import { interpret, postRecordOf } from "../flow/periskope.ts";
-import { setNotALead } from "../node/not-a-lead.ts";
+import { setNotALead, LEGACY_NOT_A_LEAD_REASON } from "../node/not-a-lead.ts";
 import { PeriskopeStore, requestIdOf } from "../node/periskope-store.ts";
 import { syncFromJsonl, withSearchStore } from "../node/search-store.ts";
 
@@ -78,9 +78,10 @@ test("a status of ignored is excluded from demand: the rule, the Automatch ask, 
 
   const { root, store, id } = seeded();
   assert.equal(store.demand().length, 2);
-  store.setKindOverride({ messageId: ASK_ID, status: "ignored", by: OWNER, reason: "Not a lead" });
+  store.setKindOverride({ messageId: ASK_ID, status: "ignored", by: OWNER, reason: LEGACY_NOT_A_LEAD_REASON });
   store.reprojectObservation(store.posts());
   assert.deepEqual(store.demand().map((p) => p.messageId), [OTHER_ASK_ID]);
+  assert.equal(store.kindOverrides().find((o) => o.messageId === ASK_ID)?.reason, LEGACY_NOT_A_LEAD_REASON, "an older fixed reason still reads");
   syncFromJsonl(root, { force: true });
   assert.deepEqual(demandIds(root), [OTHER_ASK_ID], "search drops it too");
   assert.equal(id.length, 24);
@@ -88,12 +89,13 @@ test("a status of ignored is excluded from demand: the rule, the Automatch ask, 
 
 test("an owner marks any request in the store: 200, changed, and the override records who, why and when", async () => {
   const { root, store, id } = seeded();
-  const r = await mark({ requestId: id }, OWNER, root);
+  const r = await mark({ requestId: id, reason: "over-budget", note: "  Above the budget, call +1 868 555 0199  " }, OWNER, root);
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { requestId: id, notALead: true, changed: true });
   const over = store.kindOverrides().find((o) => o.messageId === ASK_ID);
   assert.equal(over?.status, "ignored");
-  assert.equal(over?.reason, "Not a lead");
+  assert.equal(over?.reason, "over-budget");
+  assert.equal(over?.note, "Above the budget, call [number]");
   assert.equal(over?.by, OWNER);
   assert.equal(over?.at, NOW.toISOString());
   assert.deepEqual(demandIds(root), [OTHER_ASK_ID], "reproject and sync drop it from demand and search at once");
@@ -103,13 +105,14 @@ test("an owner marks any request in the store: 200, changed, and the override re
 
 test("the agent whose desk shows the request can mark it; the agent who can't see it gets 403, and nothing is written", async () => {
   const { root, store, id, other } = seeded();
-  const refused = await mark({ requestId: id }, OTHER_AGENT, root);
+  const refused = await mark({ requestId: id, reason: "client-unreachable" }, OTHER_AGENT, root);
   assert.equal(refused.status, 403);
   assert.deepEqual(refused.body, { error: "That request isn't yours." });
   assert.deepEqual(store.kindOverrides(), [], "the refusal writes nothing");
-  assert.equal((await mark({ requestId: id }, AGENT, root)).status, 200, "Kerry's own request");
+  assert.equal((await mark({ requestId: id, reason: "client-unreachable" }, AGENT, root)).status, 200, "Kerry's own request");
   assert.equal(store.kindOverrides().find((o) => o.messageId === ASK_ID)?.by, AGENT);
-  assert.equal((await mark({ requestId: other }, AGENT, root)).body.changed, true);
+  assert.equal(store.kindOverrides().find((o) => o.messageId === ASK_ID)?.reason, "client-unreachable");
+  assert.equal((await mark({ requestId: other, reason: "wrong-area" }, AGENT, root)).body.changed, true);
 });
 
 test("the route is staff-gated: 401 signed out, 403 on the public demo, 503 when the gate is set up wrong; nothing is written", async () => {
@@ -122,7 +125,11 @@ test("the route is staff-gated: 401 signed out, 403 on the public demo, 503 when
 
 test("an unknown request is 404, a malformed request id is 400, and a body that isn't JSON is 400; nothing is written", async () => {
   const { root, store, id } = seeded();
-  assert.equal((await mark({ requestId: requestIdOf("nobody") }, OWNER, root)).status, 404);
+  assert.equal((await mark({ requestId: requestIdOf("nobody"), reason: "wrong-area" }, OWNER, root)).status, 404);
+  assert.equal((await mark({ requestId: id }, OWNER, root)).status, 400, "a reason is required");
+  assert.equal((await mark({ requestId: id, reason: "cheap" }, OWNER, root)).status, 400);
+  assert.equal((await mark({ requestId: id, reason: "other" }, OWNER, root)).status, 400, "Other needs a note");
+  assert.equal((await mark({ requestId: id, reason: "other", note: "x".repeat(281) }, OWNER, root)).status, 400, "the note is at most 280 characters");
   assert.equal((await mark({ requestId: "NOT-A-REQUEST-ID" }, OWNER, root)).status, 400);
   assert.equal((await mark({ requestId: id.slice(0, 23) }, OWNER, root)).status, 400);
   assert.equal((await mark("not json", OWNER, root)).status, 400);
@@ -131,19 +138,20 @@ test("an unknown request is 404, a malformed request id is 400, and a body that 
 
 test("marking again is idempotent: changed false, and the first setter and time stay", async () => {
   const { root, store, id } = seeded();
-  await mark({ requestId: id }, OWNER, root);
-  const again = await mark({ requestId: id }, AGENT, root);
+  await mark({ requestId: id, reason: "over-budget" }, OWNER, root);
+  const again = await mark({ requestId: id, reason: "wrong-area" }, AGENT, root);
   assert.equal(again.status, 200);
   assert.deepEqual(again.body, { requestId: id, notALead: true, changed: false });
   const over = store.kindOverrides().find((o) => o.messageId === ASK_ID);
   assert.equal(over?.by, OWNER, "the first setter stays");
+  assert.equal(over?.reason, "over-budget", "a second mark does not replace the reason");
   assert.equal(store.kindOverrides().length, 1);
 });
 
 test("clear takes the flag off again: the request returns to demand and the desk, and other override fields are kept", async () => {
   const { root, store, id } = seeded();
   store.setKindOverride({ messageId: ASK_ID, set: "demand", area: "Maraval", by: "cli", reason: "buyer request" });
-  await mark({ requestId: id }, OWNER, root);
+  await mark({ requestId: id, reason: "wrong-type-or-size" }, OWNER, root);
   const cleared = await mark({ requestId: id, clear: true }, OWNER, root);
   assert.deepEqual(cleared.body, { requestId: id, notALead: false, changed: true });
   const over = store.kindOverrides().find((o) => o.messageId === ASK_ID);

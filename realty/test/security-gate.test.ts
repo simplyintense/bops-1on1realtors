@@ -114,6 +114,7 @@ test("agents: every AI Desk page opens (GET), and the owners' APIs are refused w
   assert.equal(await decide("/api/realty/match-status", "GET", `bops_gate=${agent}`), "forbidden", "the follow-up route takes POST only");
   assert.equal(await decide("/api/realty/not-a-lead", "POST", `bops_gate=${agent}`), "pass");
   assert.equal(await decide("/api/realty/not-a-lead", "GET", `bops_gate=${agent}`), "forbidden", "Not a lead takes POST only");
+  assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${agent}`), "forbidden", "reason review is owners only");
   assert.equal(await decide("/api/realty/tour", "POST", `bops_gate=${agent}`), "pass");
   assert.equal(await decide("/api/realty/media/3fa9c2d1e8b74f60", "GET", `bops_gate=${agent}`), "pass");
   assert.equal(await decide("/api/realty/media/3fa9c2d1e8b74f60/thumb", "GET", `bops_gate=${agent}`), "pass");
@@ -177,6 +178,8 @@ test("the owner keeps the Bot Workspace page and its APIs; a teacher gets none o
   assert.equal(await decide("/api/state", "POST", `bops_gate=${teacher}`), "forbidden");
   assert.equal(await decide("/api/bots", "POST", `bops_gate=${teacher}`), "forbidden");
   assert.equal(await decide("/api/realty/learn", "POST", `bops_gate=${teacher}`), "pass", "the teach API is still the teacher's");
+  assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${teacher}`), "forbidden", "a teacher who is not an owner cannot review reasons");
+  assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${owner}`), "pass", "an owner can review reasons");
 });
 
 test("owners reach every page and API, as before", async () => {

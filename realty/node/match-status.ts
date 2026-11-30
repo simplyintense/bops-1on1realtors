@@ -1,6 +1,8 @@
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import { listingKey, parseStatusPost, type FeedbackContext } from "../flow/match-status.ts";
+import { requestLineOf } from "../flow/reason-review.ts";
 import { exclusive, staffAccess, staffEmail, type Reply } from "./periskope-intake.ts";
+import { addPendingReasonReview } from "./reason-review.ts";
 import { ownerAllowed } from "../../lib/gate.ts";
 import { deskHolds, liveDesk } from "../flow/live-match.ts";
 import { crmSeamFromEnv } from "./crm-shared.ts";
@@ -18,8 +20,9 @@ import { PeriskopeStore } from "./periskope-store.ts";
  * the agent who holds that listing may set its outcome (403 otherwise). So a status can't be keyed to anything nobody may see.
  * An agent (not an owner) may set a live match only if the desk shows it to them (liveDesk: their own requests, and the matches on
  * listings they hold), not any match on the desk. Writes are idempotent (realty/flow/match-status.ts). An outcome may carry a reason and a note (the agents' feedback,
- * agent-feedback.ts). For an Automatch lead the route also keeps what the pair was (its areas and the listing's fingerprint), so
- * the learning rules can apply later; that's read from the same lead lookup, never from the CRM write path.
+ * agent-feedback.ts). Not a fit is refused without a valid reason. For an Automatch lead the route also keeps what the pair was (its areas and the listing's fingerprint), so
+ * the learning rules can apply later; that's read from the same lead lookup, never from the CRM write path. A Not a fit that
+ * changes the record also leaves a pending review for Teach (reason-reviews.jsonl). That file is not read by matching.
  *   POST { requestId, listingKey, status, reason?, note? }  → 200 { requestId, listingKey, status, changed, … }
  *                                            400 bad body · 403 a lead that isn't yours · 404 not on the desk · 401/403/503 from staffAccess
  */
@@ -70,6 +73,33 @@ export async function setMatchFollowUp(request: Request, o: FollowOptions = {}):
     withReason && lead ? { title: lead.row.listing.title, askArea: lead.row.ask.area || null, listingArea: lead.row.listing.area, fingerprint: lead.row.listing.fingerprint } : null;
   return exclusive((): Reply => {
     const { changed } = new PeriskopeStore(root).setMatchStatus({ ...post, by, at, context });
+    if (changed && post.status === "not-a-fit" && post.reason) {
+      const listed = live ? [...live.matches, ...(live.ours ?? [])].find((m) => listingKey(m) === post.listingKey) : undefined;
+      addPendingReasonReview(root, {
+        kind: "not-a-fit",
+        requestId: post.requestId,
+        reason: post.reason,
+        note: post.note ?? null,
+        by,
+        at,
+        context: {
+          listingTitle: context?.title ?? listed?.title ?? lead?.row.listing.title ?? null,
+          listingKey: post.listingKey,
+          askArea: context?.askArea ?? live?.request.area ?? lead?.row.ask.area ?? null,
+          listingArea: context?.listingArea ?? listed?.area ?? lead?.row.listing.area ?? null,
+          requestLine: live
+            ? requestLineOf({ area: live.request.area, beds: live.request.beds, type: live.request.propertyType, intent: live.request.intent })
+            : lead
+              ? requestLineOf({
+                  area: lead.row.ask.area,
+                  beds: lead.row.ask.beds,
+                  type: lead.row.ask.type,
+                  intent: lead.row.ask.listingType === "rent" ? "rent" : "buy",
+                })
+              : null,
+        },
+      });
+    }
     return { status: 200, body: { ...post, changed } };
   });
 }
