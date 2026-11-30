@@ -12,6 +12,7 @@ import {
   CRM_GROUPS_OPEN_BY_DEFAULT,
   CRM_ORIGIN,
   DESK_LINKS,
+  visibleDeskLinks,
   LOGOUT,
   SIDEBAR_DESK_HREFS,
   crmHref,
@@ -41,11 +42,11 @@ const AGENT: CrmRole = "admin";
 const code = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 /** Every link a role sees, in the sidebar's order: [label, href]. */
-function linksFor(role: CrmRole): [string, string][] {
+function linksFor(role: CrmRole, owner = role === "super_admin"): [string, string][] {
   const side = crmSidebar(role);
   return [
     ...side.top.map((i): [string, string] => [i.label, crmHref(i.to)]),
-    ...DESK_LINKS.map((i): [string, string] => [i.label, i.href]),
+    ...visibleDeskLinks(owner).map((i): [string, string] => [i.label, i.href]),
     ...side.groups.flatMap((g) => g.items.map((i): [string, string] => [i.label, crmHref(i.to)])),
     ...side.footer.map((i): [string, string] => [i.label, crmHref(i.to)]),
     [CRM_BACK_TO_SITE.label, crmHref(CRM_BACK_TO_SITE.to)],
@@ -78,6 +79,8 @@ test("the Admin Portal sees the whole CRM; the Agent Portal sees only the agent 
     assert.ok(agentLabels.includes(label), `the Agent Portal shows ${label}`);
     assert.ok(superLabels.includes(label), `the Admin Portal shows ${label}`);
   }
+  assert.ok(superLabels.includes("How it scores"), "the Admin Portal shows How it scores");
+  assert.ok(!agentLabels.includes("How it scores"), "the Agent Portal does not show How it scores");
 });
 
 test("the groups and the top and footer links, in the CRM's order and counts; Management is the Admin Portal's", () => {
@@ -94,7 +97,7 @@ test("the groups and the top and footer links, in the CRM's order and counts; Ma
   assert.equal(CRM_GROUPS.length, 5);
 });
 
-test("the links are the CRM's exact routes on its domain, and the AI Desk group is the desk's eight pages", () => {
+test("the links are the CRM's exact routes on its domain, and the AI Desk group is the desk's pages", () => {
   assert.equal(CRM_ORIGIN, "https://1on1realtors.com");
   assert.deepEqual(linksFor(SUPER), [
     ["Admin Dashboard", "https://1on1realtors.com/admin"],
@@ -103,6 +106,7 @@ test("the links are the CRM's exact routes on its domain, and the AI Desk group 
     ["Message Search (WA)", "/realty/search"],
     ["Online search", "/realty/market"],
     ["Automatch", "/realty/automatch"],
+    ["How it scores", "/realty/automatch/how-it-scores"],
     ["All posts", "/realty/posts"],
     ["Digest", "/realty/digest"],
     ["Auto-Match Alert", "/realty/alerts"],
@@ -139,7 +143,7 @@ test("the links are the CRM's exact routes on its domain, and the AI Desk group 
     linksFor(AGENT).filter(([, href]) => href.startsWith("https://")).map(([, href]) => href).slice(0, 3),
     ["https://1on1realtors.com/agent/dashboard", "https://1on1realtors.com/agent/crm", "https://1on1realtors.com/agent/crm/add"],
   );
-  assert.deepEqual(SIDEBAR_DESK_HREFS, DESK_LINKS.map((l) => l.href), "the eight AI Desk hrefs, in order");
+  assert.deepEqual(SIDEBAR_DESK_HREFS, DESK_LINKS.map((l) => l.href), "the AI Desk hrefs, in order");
 });
 
 test("every CRM sidebar href is an exact route in the live CRM App.tsx (origin/main a38b229)", () => {
@@ -203,6 +207,9 @@ test("each AI Desk link is current on its own page; Message Search (WA) is also 
   }
   assert.equal(isCurrentPage("/realty/posts", "/realty/posts"), true);
   assert.equal(isCurrentPage("/realty/posts", "/realty/posts/abc123DEF"), false, "All posts is the list only");
+  assert.equal(isCurrentPage("/realty/automatch", "/realty/automatch"), true);
+  assert.equal(isCurrentPage("/realty/automatch", "/realty/automatch/how-it-scores"), false, "Automatch is the list only");
+  assert.equal(isCurrentPage("/realty/automatch/how-it-scores", "/realty/automatch/how-it-scores"), true);
   assert.equal(isCurrentPage("/", "/"), true);
   assert.equal(isCurrentPage("/", "/realty/desk"), false, "the root is current only at /");
   for (const path of ["/realty/desk", "/realty/posts", "/realty/market", "/realty/learn", "/"]) {
@@ -296,10 +303,10 @@ test("the icons are the CRM's Lucide icons, each present in lucide-react under t
   assert.equal(CRM_GROUPS.find((g) => g.label === "CRM")?.icon, "Briefcase");
   assert.equal(CRM_GROUPS.find((g) => g.label === "Analytics & Logs")?.icon, "BarChart");
   assert.equal(AI_DESK_GROUP.icon, "Sparkles");
-  assert.deepEqual(DESK_LINKS.map((l) => l.icon), ["LayoutGrid", "Search", "Globe", "GitCompareArrows", "FileText", "Newspaper", "Bell", "GraduationCap"]);
+  assert.deepEqual(DESK_LINKS.map((l) => l.icon), ["LayoutGrid", "Search", "Globe", "GitCompareArrows", "Scale", "FileText", "Newspaper", "Bell", "GraduationCap"]);
 });
 
-test("the AI Desk group lists the eight desk pages in order, with Sparkles, open by default; old labels are gone", () => {
+test("the AI Desk group lists the desk pages in order, with Sparkles, open by default; old labels are gone", () => {
   assert.equal(AI_DESK_GROUP.label, "AI Desk");
   assert.equal(AI_DESK_GROUP.icon, "Sparkles");
   assert.ok(CRM_GROUPS_OPEN_BY_DEFAULT.includes("AI Desk"));
@@ -310,6 +317,7 @@ test("the AI Desk group lists the eight desk pages in order, with Sparkles, open
       ["Message Search (WA)", "/realty/search", "Search"],
       ["Online search", "/realty/market", "Globe"],
       ["Automatch", "/realty/automatch", "GitCompareArrows"],
+      ["How it scores", "/realty/automatch/how-it-scores", "Scale"],
       ["All posts", "/realty/posts", "FileText"],
       ["Digest", "/realty/digest", "Newspaper"],
       ["Auto-Match Alert", "/realty/alerts", "Bell"],
@@ -321,7 +329,7 @@ test("the AI Desk group lists the eight desk pages in order, with Sparkles, open
   for (const gone of ["Market Search", "1on1 CRM Automatch", "Workspace", "Supply & Demand"]) {
     assert.ok(!labels.includes(gone), gone);
   }
-  assert.ok(code(SIDEBAR).includes("DESK_LINKS.map"), "the component renders DESK_LINKS");
+  assert.ok(code(SIDEBAR).includes("visibleDeskLinks(owner).map"), "the component renders the links this owner may see");
   assert.ok(!code(SIDEBAR).includes("DESK_MARKET_SEARCH"), "the standalone Market Search link is gone");
 });
 
@@ -351,8 +359,8 @@ test("on a phone the same tree is a drawer behind a Menu bar; on md+ it is the s
   assert.ok(markup.includes('closest("a")') && markup.includes("setOpen(false)"), "a link closes the drawer on a phone; opening a group does not");
 });
 
-test("the sidebar takes only the role: no email, no address and no account detail is rendered", () => {
-  assert.ok(LAYOUT.includes("<StaffSidebar role={crmRole({ email, owner })} />"));
+test("the sidebar takes the role and the desk owner flag: no email, no address and no account detail is rendered", () => {
+  assert.ok(LAYOUT.includes("<StaffSidebar role={crmRole({ email, owner })} owner={owner} />"));
   assert.ok(!/email|@/i.test(code(SIDEBAR)), "the component never sees or shows an email");
 });
 

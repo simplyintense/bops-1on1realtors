@@ -35,12 +35,12 @@ import type { Listing } from "./source.ts";
 export const STRONG = 75;
 export const FAIR = 50;
 
-const WEIGHT = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5 } as const;
+export const WEIGHT = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5 } as const;
 /** A region-level ask's area points when the listing is in the region (a named place gets WEIGHT.area). */
-const AREA_IN_REGION = 20;
+export const AREA_IN_REGION = 20;
 const DAY_MS = 86_400_000;
 /** Recency by the ask's age in whole days: [the most days in the tier, its points]. Over the last tier is 0. */
-const RECENCY_TIERS: readonly (readonly [number, number])[] = [
+export const RECENCY_TIERS: readonly (readonly [number, number])[] = [
   [30, 15],
   [60, 12],
   [90, 9],

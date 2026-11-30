@@ -154,6 +154,12 @@ export const AGENT_PAGES = [
 ] as const;
 
 /**
+ * Desk pages under an AGENT_PAGES prefix that stay owner-only. Checked first in agentMayReach, so
+ * /realty/automatch/how-it-scores is not opened by the /realty/automatch prefix.
+ */
+export const OWNER_ONLY_PAGES = ["/realty/automatch/how-it-scores"] as const;
+
+/**
  * Pages an agent may open by exact path only, never by prefix: "/realty/posts" (the list of all posts). `under(path, "/")` is true for
  * every path, so the site root must never go through `under`; it stays closed to staff (Bot Workspace is owner-only).
  */
@@ -211,6 +217,7 @@ export function agentMayReach(path: string, method: string, opts: { teacher?: bo
   if (!path.startsWith("/api/")) {
     if (isStaticAsset(path)) return read;
     if (!read) return false;
+    if (OWNER_ONLY_PAGES.some((base) => under(path, base))) return false;
     if (AGENT_EXACT_PAGES.includes(path) || AGENT_POST_PAGE.test(path)) return true;
     return AGENT_PAGES.some((base) => under(path, base));
   }

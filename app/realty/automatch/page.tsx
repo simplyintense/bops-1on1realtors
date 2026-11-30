@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { askBudgetLabel } from "@/realty/flow/automatch.ts";
+import { askBudgetLabel, FAIR, STRONG } from "@/realty/flow/automatch.ts";
 import { furnishingLabel, parseFurnishing } from "@/realty/flow/furnishing.ts";
 import { parseOwnerAgentFilter, type AgentAssignmentCount } from "@/realty/flow/automatch-scope.ts";
 import { listingPriceLabel } from "@/realty/flow/live-match.ts";
@@ -13,12 +13,13 @@ import { Notice } from "../notice";
 import { LeadCards } from "../desk/lead-cards";
 import { viewer } from "../viewer";
 import { HowItMatches } from "./how-it-matches";
+import { ScoreBadge } from "./score-badge";
 
 /**
  * 1on1 CRM Automatch: WhatsApp buyer and renter demand (the Supply & Demand store) matched against our active CRM listings,
  * each pair scored 0–100 (realty/flow/automatch.ts). Read only for any signed-in staff member: nothing is sent, and nothing is
- * written to the CRM. The lead cards' follow-up buttons follow the same rules as the desk (leadAccess). The default shows 75
- * and above; ?band=all adds 50 to 74.
+ * written to the CRM. The lead cards' follow-up buttons follow the same rules as the desk (leadAccess). The default shows STRONG
+ * and above; ?band=all adds FAIR to STRONG-1.
  */
 
 export const dynamic = "force-dynamic";
@@ -61,7 +62,14 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
       <p className="rt-eyebrow">Read only</p>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-semibold">Automatch</h1>
-        <HowItMatches />
+        <div className="flex flex-wrap items-center gap-2">
+          {view.owner ? (
+            <Link href="/realty/automatch/how-it-scores" className="rt-btn">
+              How it scores
+            </Link>
+          ) : null}
+          <HowItMatches />
+        </div>
       </div>
       <p className="rt-muted mt-3">
         {view.owner
@@ -80,18 +88,18 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
       </p>
 
       <ul className="mt-6 grid gap-4 md:grid-cols-4">
-        <Stat label="Score 75 and above" value={view.strong} />
-        <Stat label="Score 50 to 74" value={view.fair} />
+        <Stat label={`Score ${STRONG} and above`} value={view.strong} />
+        <Stat label={`Score ${FAIR} to ${STRONG - 1}`} value={view.fair} />
         <Stat label="Active CRM listings" value={view.listings} />
         <Stat label="Demand considered" value={view.demand} />
       </ul>
 
       <nav aria-label="Score bands" className="mt-6 flex flex-wrap gap-2">
         <Link href={strongHref} className="rt-chip" aria-pressed={!all}>
-          75 and above
+          {STRONG} and above
         </Link>
         <Link href={allHref} className="rt-chip" aria-pressed={all}>
-          50 and above
+          {FAIR} and above
         </Link>
       </nav>
 
@@ -118,8 +126,8 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
         </h2>
         <p className="rt-muted mt-2 text-sm">
           {view.owner
-            ? "Every strong match (75 and above): who asked, the listing and its agent (or the office), a suggested message, and the outcome buttons."
-            : "Strong matches (75 and above) on the listings you hold: who asked, the listing, a suggested message, and the outcome buttons."}
+            ? `Every strong match (${STRONG} and above): who asked, the listing and its agent (or the office), a suggested message, and the outcome buttons.`
+            : `Strong matches (${STRONG} and above) on the listings you hold: who asked, the listing, a suggested message, and the outcome buttons.`}
         </p>
         <div className="mt-4">
           <LeadCards
@@ -148,11 +156,11 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
           <Notice>
             {view.owner
               ? all
-                ? "No pairs at 50 and above right now."
-                : "No pairs at 75 and above right now. Try the 50 and above view."
+                ? `No pairs at ${FAIR} and above right now.`
+                : `No pairs at ${STRONG} and above right now. Try the ${FAIR} and above view.`
               : all
-                ? "No matches at 50 and above for your listings right now."
-                : "No matches at 75 and above for your listings right now. Try the 50 and above view."}
+                ? `No matches at ${FAIR} and above for your listings right now.`
+                : `No matches at ${STRONG} and above for your listings right now. Try the ${FAIR} and above view.`}
           </Notice>
         )}
       </section>
@@ -199,8 +207,8 @@ function PairCard({ r }: { r: AutomatchRow }) {
         <p className="rt-muted text-sm">Agent: {l.agentName ?? "Unassigned → office"}</p>
       </div>
       <div className="md:text-right">
-        <p className="text-3xl font-semibold">{r.score}</p>
-        <p className="rt-muted text-xs">{r.band === "strong" ? "75 and above" : "50 to 74"}</p>
+        <ScoreBadge score={r.score} size="lg" />
+        <p className="rt-muted text-xs">{r.band === "strong" ? `${STRONG} and above` : `${FAIR} to ${STRONG - 1}`}</p>
         <p className="rt-muted text-xs">{r.posts === 1 ? "1 post" : `${r.posts} posts`}</p>
       </div>
       <p className="rt-muted text-sm md:col-span-3">{r.reason}</p>

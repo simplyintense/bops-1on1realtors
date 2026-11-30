@@ -77,6 +77,12 @@ const PAGES: Record<string, { nav: Copy; sections: Section[] }> = {
       { key: "filters", target: "search-filters", title: "Filters", text: "Narrow it down by keyword, area, price, beds or type." },
     ],
   },
+  "/realty/automatch/how-it-scores": {
+    nav: { title: "How it scores", text: "The live Auto-Match scoring rules: each factor's points, the penalties, and worked examples." },
+    sections: [
+      { key: "factors", target: "how-it-scores-factors", title: "The 100 points", text: "Every figure on this page is taken from the live scoring rules, so it stays in step when the weights change." },
+    ],
+  },
   "/realty/posts": {
     nav: { title: "All posts", text: "The posts stored from the WhatsApp groups, with the original text next to what the desk read." },
     sections: [{ key: "list", target: "posts-list", title: "Posts", text: "Open a post to see its original text and what was matched from it." }],

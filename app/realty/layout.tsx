@@ -27,7 +27,7 @@ export default async function RealtyLayout({ children }: { children: ReactNode }
     <div className={`realty-theme flex min-h-screen flex-col md:flex-row bg-muted/30 ${inter.variable}`}>
       {/* Inside the theme's div so the tour's overlay gets the theme's colours and fonts. */}
       <DeskTourProvider owner={owner} teacher={teacher} signedIn={email !== null} autoStart={shouldAutoStart(seen)}>
-        <StaffSidebar role={crmRole({ email, owner })} />
+        <StaffSidebar role={crmRole({ email, owner })} owner={owner} />
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="bg-background border-b border-border px-6 py-4 flex justify-end">
             <StartTourButton />

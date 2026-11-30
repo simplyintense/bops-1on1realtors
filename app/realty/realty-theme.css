@@ -245,6 +245,31 @@
   cursor: wait;
 }
 
+/* Auto-Match score badges: strong (75+) red, fair (50–74) amber with dark text. Thresholds come from STRONG / FAIR in code; these are only the colours. */
+.rt-score-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  font-weight: 600;
+  padding: 0.15rem 0.55rem;
+  line-height: 1.2;
+  min-width: 2.25rem;
+}
+.rt-score-badge-lg {
+  font-size: 1.875rem;
+  padding: 0.35rem 0.7rem;
+  min-width: 3.5rem;
+}
+.rt-score-strong {
+  background-color: #dc2626;
+  color: #fff;
+}
+.rt-score-fair {
+  background-color: #fbbf24;
+  color: #1c1917;
+}
+
 .rt-field {
   width: 100%;
   border: 1px solid hsl(var(--border));

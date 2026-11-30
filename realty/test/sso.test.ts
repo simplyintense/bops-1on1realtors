@@ -178,8 +178,8 @@ test("a valid next for an AI Desk page lands there (the hand-off's own list, not
   }
 });
 
-test("safeSsoNext: the eight AI Desk pages, the site root and one stored post (with plain query text) pass", () => {
-  for (const page of ["/", "/realty/desk", "/realty/automatch", "/realty/search", "/realty/posts", "/realty/market", "/realty/digest", "/realty/alerts", "/realty/learn"]) {
+test("safeSsoNext: the AI Desk pages, the site root and one stored post (with plain query text) pass", () => {
+  for (const page of ["/", "/realty/desk", "/realty/automatch", "/realty/automatch/how-it-scores", "/realty/search", "/realty/posts", "/realty/market", "/realty/digest", "/realty/alerts", "/realty/learn"]) {
     assert.equal(safeSsoNext(page), page, page);
   }
   assert.equal(safeSsoNext("/realty/search?source=online&q=maraval"), "/realty/search?source=online&q=maraval");

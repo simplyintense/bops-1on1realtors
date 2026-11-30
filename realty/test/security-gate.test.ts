@@ -147,6 +147,19 @@ test("staff (agent and teacher): the Bot Workspace page goes to the desk, and it
   }
 });
 
+test("How it scores is owner-only: an agent or teacher is sent to the desk, a signed-out visitor signs in, an owner passes", async () => {
+  const path = "/realty/automatch/how-it-scores";
+  const agent = await session(AGENT);
+  const teacher = await session(TEACHER);
+  const owner = await session(OWNER);
+  assert.equal(await decide(path, "GET", `bops_gate=${agent}`), "desk");
+  assert.equal(await decide(path, "HEAD", `bops_gate=${agent}`), "desk");
+  assert.equal(await decide(path, "GET", `bops_gate=${teacher}`), "desk");
+  assert.equal(await decide(path, "GET", ""), "sign-in");
+  assert.equal(await decide(path, "GET", `bops_gate=${owner}`), "pass");
+  assert.equal(await decide("/realty/automatch", "GET", `bops_gate=${agent}`), "pass", "the Automatch list stays open to staff");
+});
+
 test("staff still open every other AI Desk page and the desk's APIs; the root is a redirect, not a page", async () => {
   const agent = await session(AGENT);
   const at = (path: string, method = "GET") => decide(path, method, `bops_gate=${agent}`);

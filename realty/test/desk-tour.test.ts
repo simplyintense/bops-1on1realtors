@@ -64,10 +64,14 @@ test("replay: Start tour begins at the welcome card whether or not the tour was 
   assert.equal(last.text, "That's it. You can replay this tour any time with Start tour.");
 });
 
-test("every staff member's tour follows the eight AI Desk pages, in nav order, and never the Bot Workspace at /", () => {
-  const allEight = ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"];
+test("every staff member's tour follows the AI Desk pages they can see, in nav order, and never the Bot Workspace at /", () => {
+  const staffPages = ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"];
+  const ownerPages = ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/automatch/how-it-scores", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"];
+  assert.deepEqual(pagesOf(buildTourSteps(AGENT_ONLY)), staffPages, "agent");
+  assert.deepEqual(pagesOf(buildTourSteps(TEACHER_ONLY)), staffPages, "teacher");
+  assert.deepEqual(pagesOf(buildTourSteps(OWNER_ONLY)), ownerPages, "owner");
+  assert.deepEqual(pagesOf(buildTourSteps(ROLES.ownerAndTeacher)), ownerPages, "owner who teaches");
   for (const [name, role] of Object.entries({ agent: AGENT_ONLY, owner: OWNER_ONLY, teacher: TEACHER_ONLY, both: ROLES.ownerAndTeacher })) {
-    assert.deepEqual(pagesOf(buildTourSteps(role)), allEight, name);
     assert.ok(!buildTourSteps(role).some((s) => s.page === "/"), `${name}: no step on /`);
   }
 });
@@ -126,7 +130,11 @@ test("copy: no step says a banned word or names a WhatsApp group, for any role (
   for (const [name, role] of Object.entries(ROLES)) {
     for (const s of buildTourSteps(role)) {
       const copy = `${s.title} ${s.text}`.toLowerCase();
-      for (const word of banned) assert.ok(!copy.includes(word), `${name}: "${word}" in "${s.id}": ${copy}`);
+      for (const word of banned) {
+        // "How it scores" is the owners' scoring guide; its tour steps may say "score". Agent tours never include this page.
+        if (word === "score" && s.page === "/realty/automatch/how-it-scores") continue;
+        assert.ok(!copy.includes(word), `${name}: "${word}" in "${s.id}": ${copy}`);
+      }
       for (const g of groupNames) assert.ok(!copy.includes(g), `${name}: group name in "${s.id}"`);
     }
   }
