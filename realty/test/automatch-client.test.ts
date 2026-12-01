@@ -367,7 +367,8 @@ test("the success response has the contract's field names and meta", async () =>
 test("property_type follows the existing category rule: a house meets an apartment ask, land does not, and land asks take land only", async () => {
   const house = LISTING({ id: "H", title: "Westmoorings house" });
   const residential = await call([house], { ...BRIEF, property_type: "apartment" });
-  assert.equal(matchesOf(residential)[0].score, 100, "both are residential");
+  // Both are residential (the category rule still admits the house), but an apartment-only ask against a house is the kind penalty: 100 less 30, no cap.
+  assert.equal(matchesOf(residential)[0].score, 70, "both are residential, and an apartment ask against a house loses 30");
   assert.ok(matchesOf(residential)[0].matched_fields.includes("property_type"));
   const land = LISTING({ id: "L", title: "Westmoorings land", propertyKind: "land" });
   assert.deepEqual(idsOf(await call([land], { ...BRIEF, property_type: "apartment" })), [], "a land plot is not residential");

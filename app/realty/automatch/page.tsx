@@ -7,6 +7,7 @@ import { listingPriceLabel } from "@/realty/flow/live-match.ts";
 import { dateAst } from "@/realty/node/group-posts.ts";
 import { type AutomatchRow } from "@/realty/node/automatch.ts";
 import { staffAutomatchWithLeads } from "@/realty/node/automatch-leads.ts";
+import { groupLeadCards } from "@/realty/flow/automatch-leads.ts";
 import { CARD_PAGE_SIZE, firstParam, hrefWithParams, pageWindow, slicePage, type QueryParams } from "@/realty/flow/pagination.ts";
 import { PaginationBar } from "../pagination-bar";
 import { Notice } from "../notice";
@@ -50,7 +51,8 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
   const shown = all ? view.pairs : view.pairs.filter((p) => p.band === "strong");
   const leadWindow = pageWindow({ page: raw.leadsPage, pageSize: CARD_PAGE_SIZE, total: leads.cards.length });
   const pairWindow = pageWindow({ page: raw.page, pageSize: CARD_PAGE_SIZE, total: shown.length });
-  const leadView = { ...leads, cards: slicePage(leads.cards, leadWindow) };
+  const leadPage = slicePage(leads.cards, leadWindow);
+  const leadView = { ...leads, cards: leadPage, groups: groupLeadCards(leadPage) };
   const pagePairs = slicePage(shown, pairWindow);
   const hiddenToggle = hrefWithParams("/realty/automatch", raw, { hidden: showHidden ? undefined : "1", leadsPage: undefined });
   const strongHref = hrefWithParams("/realty/automatch", raw, { band: undefined, page: undefined, leadsPage: undefined });
@@ -212,6 +214,7 @@ function PairCard({ r }: { r: AutomatchRow }) {
         <ScoreBadge score={r.score} size="lg" />
         <p className="rt-muted text-xs">{r.band === "strong" ? `${STRONG} and above` : `${FAIR} to ${STRONG - 1}`}</p>
         <p className="rt-muted text-xs">{r.posts === 1 ? "1 post" : `${r.posts} posts`}</p>
+        {r.asked > 1 ? <p className="rt-muted text-xs">Asked {r.asked} times</p> : null}
       </div>
       <p className="rt-muted text-sm md:col-span-3">{r.reason}</p>
     </li>

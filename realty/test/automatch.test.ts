@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MemoryAreaResolver, type AreaResolver } from "../flow/areas.ts";
-import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, scorePair, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
+import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, kindMismatchPenalty, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
+import { findInterest } from "../extract.ts";
 import { CRM_NOT_CONNECTED_TEXT, CRM_UNREACHABLE_TEXT, liveCrmSeam, NOT_CONNECTED, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { matchOurListings, type LiveRequest } from "../flow/live-match.ts";
 import type { Listing } from "../flow/source.ts";
@@ -233,6 +234,113 @@ test("the pairs are exactly the listings matchOurListings gives the same ask (th
   const fromAutomatch = (await automatchPairs([ask], listings, AREAS, NOW)).map((p) => p.listing.title).sort();
   assert.deepEqual(fromAutomatch, fromMatch);
   assert.ok(fromMatch.length >= 2, "the fixture has matches to compare");
+});
+
+/* The real anonymised posts: adverts (for sale, reduced, luxury, ono…) and requests (looking for, wanted, sale search…). */
+const ADVERTS = [
+  "✨ MARAVILLAS | LUXURY RESIDENCES, MARAVAL\n\nExperience elevated contemporary living in one of Trinidad’s most sought-after addresses. 3 bedroom townhouses from TT$2.3M",
+  "Camelot Unit 23 Limited\nCamelot Townhouses, North Valsayn\nPrice: $2.95M\n\nLocated within a secure, gated compound",
+  "*House, Santa Monica Trace West, St. Helena - For Sale | $3.5M*\n\nSet within the growing residential community",
+  "🌿 EXCLUSIVE DEVELOPMENT OPPORTUNITY | GOODWOOD PARK, TRINIDAD\n\n40,000 SQ. FT. FREEHOLD | TT$4.2M\n\nA rare opportunity",
+  "REDUCED✨ Nelson Street, St. Joseph – $7,000 (Negotiable) ✨\n\nStep into refined living with this elegant and thoughtfully designed home",
+  "🔻 *REDUCED: FOR SALE* ⤵️\n📍 Diego Martin, Diamond Vale\n🛏 4 Bedroom  🚿 3.5 Bathroom\n🏠 Unfurnished House",
+  "Older home for sale in Petit Valley. Needs upgrades.  $2.3M Ono.",
+  // A long advert that says "seeking" well past the start (its pitch to buyers), not up front as a request does.
+  "Camelot Unit 23 Limited\nCamelot Townhouses, North Valsayn\nPrice: $2.95M\n\nLocated within a secure, gated compound in the desirable North Valsayn area, this well-appointed townhouse offers comfort, functionality, and thoughtful upgrades throughout.\n\nProperty Highlights:\n* 3 spacious bedrooms\n\nA great opportunity for homeowners or investors seeking a centrally located property.",
+];
+const REQUESTS = [
+  "Good Morning \nAny 2 bedroom Bayside Towers for sale.?",
+  "Anyone has this building on the Diego Martin main road for sale?",
+  "Looking usual west areas budget $1.6M min 2 beds",
+  "Rental Search!!\n\nLooking for a 2 or 3 bedroom, FF, apartment in the West. Budget TT$10,000",
+  "*SALE SEARCH*\nStand alone house only\nFlat/Bungalow style \n3-4 bedrooms \nPool",
+  "Good morning. I need a house in Glencoe that’s unfurnished. 3 to 4 bedrooms.",
+  "🏡 *PROPERTY WANTED – 2-BEDROOM TOWNHOUSE FOR RENT*\n\n📍 Preferred Locations:\nDiego Martin",
+  "Sale Search:\n* East West Central\n* 2 or 3 bedroom House\n* 1.5M Max",
+  "Hi All\nAny La Fontaine units for rent up to $20,000.",
+  "Any *commercial* land for sale in and around Aranguez and El Socorro?\n *Minimum* 15,000 sft\nBudget (market price)",
+  "🏡 *URGENT RENTAL REQUIREMENT – WEST TRINIDAD*\n\nPROPERTY REQUIREMENTS:\n\n📍 *Location: West Trinidad ONLY*\n\n🛏️ 3 Bedrooms\n\n🛋️ Semi-furnished",
+];
+
+test("an advert is detected: each real advert reads as an advert", () => {
+  for (const text of ADVERTS) assert.equal(looksLikeAdvert(text), true, text);
+});
+
+test("a request is not an advert: each real ask reads as a request, even when it says for sale or for rent", () => {
+  for (const text of REQUESTS) assert.equal(looksLikeAdvert(text), false, text);
+  assert.equal(looksLikeAdvert(""), false);
+  assert.equal(looksLikeAdvert(null), false);
+});
+
+test("askOf: an advert demand row is not an ask; a request row with the same place is", () => {
+  const row = { id: "adv", area: "Petit Valley", development: null, beds: null, price: 2_300_000, currency: "TTD", type: "house", listingType: "sale", lastSentAt: ago(1) };
+  assert.equal(askOf({ ...row, originalText: ADVERTS[6] }), null);
+  assert.ok(askOf({ ...row, originalText: REQUESTS[5] }));
+});
+
+test("findInterest: stand alone, standalone, single family and detached are houses; flat style and bungalow style are not apartments", () => {
+  const sale = findInterest("*SALE SEARCH*\nStand alone house only\nFlat/Bungalow style \n3-4 bedrooms \nPool").types;
+  assert.ok(sale.includes("house"));
+  assert.equal(sale.includes("apartment"), false);
+  for (const text of ["a standalone place, 3 beds", "stand-alone, 3 beds", "single family 3 bed", "detached 3 bedroom"]) {
+    const types = findInterest(text).types;
+    assert.ok(types.includes("house"), text);
+    assert.equal(types.includes("apartment"), false, text);
+  }
+  assert.equal(findInterest("Flat style 2 bed in Glencoe").types.includes("apartment"), false);
+  assert.equal(findInterest("2 bed flat in Glencoe").types.includes("apartment"), true, "a flat is still an apartment");
+});
+
+const GLENCOE_HOUSE_ASK = (over: Partial<AutomatchAsk> = {}) =>
+  ASK({ text: "Good morning. I need a house in Glencoe that’s unfurnished. 3 to 4 bedrooms.", area: "Glencoe", beds: 3, bedsMax: 4, budget: 2_500_000, type: "house", listingType: "sale", ...over });
+
+test("the kind penalty: a house-only ask against an apartment that otherwise scores 90 is 60 (30 off, no cap), with the reason", () => {
+  const ask = GLENCOE_HOUSE_ASK();
+  const apartment = LISTING({ title: "5 bed apartment, Glencoe", listingType: "sale", area: "Glencoe", beds: 5, price: 2_300_000 });
+  const house = LISTING({ title: "5 bed house, Glencoe", listingType: "sale", area: "Glencoe", beds: 5, price: 2_300_000 });
+  assert.equal(scorePair(ask, house, { areaRelation: "same", now: NOW }).score, 90, "the same listing as a house scores 90");
+  const s = scorePair(ask, apartment, { areaRelation: "same", now: NOW });
+  assert.equal(s.score, 60);
+  assert.equal(bandOf(s.score), "fair");
+  assert.match(s.reason, /asked for a house only, listing is an apartment/);
+  assert.doesNotMatch(s.reason, /cannot reach a strong match/);
+});
+
+test("the kind penalty: a house-only ask against a townhouse is not penalised", () => {
+  const townhouse = LISTING({ title: "5 bed townhouse, Glencoe", listingType: "sale", area: "Glencoe", beds: 5, price: 2_300_000 });
+  assert.equal(kindMismatchPenalty(GLENCOE_HOUSE_ASK(), townhouse).points, 0);
+  const s = scorePair(GLENCOE_HOUSE_ASK(), townhouse, { areaRelation: "same", now: NOW });
+  assert.equal(s.score, totalScore(s.parts), "no penalty");
+});
+
+test("the kind penalty: a stand alone ask (flat/bungalow style is a house) against a townhouse is penalised 30, with the reason", () => {
+  const ask = ASK({ text: "*SALE SEARCH*\nStand alone house only\nFlat/Bungalow style \n3-4 bedrooms \nPool", area: "Glencoe", beds: 3, bedsMax: 4, type: "house", listingType: "sale" });
+  const townhouse = LISTING({ title: "3 bed townhouse, Glencoe", listingType: "sale", area: "Glencoe", beds: 3 });
+  assert.equal(kindMismatchPenalty(ask, townhouse).points, 30);
+  const s = scorePair(ask, townhouse, { areaRelation: "same", now: NOW });
+  assert.equal(s.score, totalScore(s.parts) - 30);
+  assert.match(s.reason, /asked for a standalone house, listing is a townhouse/);
+});
+
+test("the kind penalty: an apartment or townhouse ask against a house is not penalised; an apartment-only ask against a house is (30)", () => {
+  const house = LISTING({ title: "2 bed house, Westmoorings" });
+  assert.equal(kindMismatchPenalty(ASK({ text: "Looking for a 2 or 3 bedroom apartment or townhouse", type: "apartment" }), house).points, 0, "names townhouse too");
+  const apartmentOnly = ASK({ text: "Looking for a 2 bedroom apartment in Westmoorings", type: "apartment" });
+  assert.equal(kindMismatchPenalty(apartmentOnly, house).points, 30);
+  const s = scorePair(apartmentOnly, house, { areaRelation: "same", now: NOW });
+  assert.equal(s.score, totalScore(s.parts) - 30);
+  assert.match(s.reason, /asked for an apartment, listing is a house/);
+});
+
+test("the kind penalty: an apartment-only ask against a townhouse is not penalised", () => {
+  const townhouse = LISTING({ title: "2 bed townhouse, Westmoorings" });
+  assert.equal(kindMismatchPenalty(ASK({ text: "Looking for a 2 bedroom apartment in Westmoorings", type: "apartment" }), townhouse).points, 0);
+});
+
+test("the kind penalty: “home” alone names no kind, and a villa listing word is unknown: neither is penalised", () => {
+  assert.equal(kindMismatchPenalty(ASK({ text: "Looking for a 3 bedroom home", type: "house" }), LISTING({ title: "3 bed apartment, Westmoorings" })).points, 0);
+  assert.equal(kindMismatchPenalty(ASK({ type: "apartment" }), LISTING({ title: "Spanish Villas, Westmoorings" })).points, 0, "a villa listing is a development name");
+  assert.equal(kindMismatchPenalty(ASK({ type: null }), LISTING({ title: "2 bed apartment, Westmoorings" })).points, 0, "a typeless ask names neither kind");
 });
 
 test("askOf: a parked, ignored, short-let or placeless record is left out; the development stands in for a missing area; USD is kept", () => {

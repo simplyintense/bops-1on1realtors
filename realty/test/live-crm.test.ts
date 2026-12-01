@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crmSourceFromEnv, LiveCrmSource } from "../flow/live-crm.ts";
+import { crmSourceFromEnv, listingTitleUnavailable, LiveCrmSource, statusOf } from "../flow/live-crm.ts";
 import { missingListingFields } from "../flow/listing-audit.ts";
 import { chooseAgent } from "../flow/route.ts";
 import { FixtureCrm } from "../flow/source.ts";
@@ -311,4 +311,21 @@ test("sign-in refused: throws instead of returning an empty CRM", async () => {
   } finally {
     restore();
   }
+});
+
+test("a raw status of on hold, under offer or under contract is withdrawn; pending stays active", () => {
+  assert.equal(statusOf("On Hold"), "withdrawn");
+  assert.equal(statusOf("under_offer"), "withdrawn");
+  assert.equal(statusOf("Under Contract"), "withdrawn");
+  assert.equal(statusOf("pending"), "active");
+  assert.equal(statusOf("sold"), "sold");
+});
+
+test("a title that says on hold, under offer, under contract, sold or rented is unavailable; currently rented or tenanted is still for sale or rent", () => {
+  assert.equal(listingTitleUnavailable("Spanish Villas, Cascade - For Sale (No. 23) Katherine's listing ON HOLD UNTIL MARCH 2027"), true);
+  assert.equal(listingTitleUnavailable("61 Samaan Grove, Tobago - House For Sale (EXCLUSIVE LISTING) UNDER OFFER"), true);
+  assert.equal(listingTitleUnavailable("FAIRWAY GREENS, TRINCITY (on hold)"), true);
+  assert.equal(listingTitleUnavailable("Four Bedroom, Renaissance For Sale - Currently Rented"), false);
+  assert.equal(listingTitleUnavailable("Maravillas, Cupen Road, Maraval - For Rent"), false);
+  assert.equal(listingTitleUnavailable("Tenanted two bed, Woodbrook - For Sale"), false);
 });

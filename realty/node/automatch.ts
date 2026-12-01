@@ -5,7 +5,8 @@ import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs,
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
-import { isOurAgentAsk } from "../flow/demand-identity.ts";
+import { isListingHolderAsk, isOurAgentAsk } from "../flow/demand-identity.ts";
+import { listingTitleUnavailable } from "../flow/live-crm.ts";
 import { agentAssignmentCounts, agentIdOf, applyOwnerAgentFilter, parseOwnerAgentFilter, recountBands, scopeAutomatchPairs, type AgentAssignmentCount } from "../flow/automatch-scope.ts";
 import { listingTypeWord } from "../flow/listing-title.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
@@ -72,6 +73,10 @@ export type AutomatchRow = {
   listingKey: string;
   /** Posts this row stands for: the sender's near-identical asks on this listing, folded (the sum of their sightings). */
   posts: number;
+  /** How many asks this row folds (distinct), 1 when none are folded: "asked N times". */
+  asked: number;
+  /** The folded asks' stored post ids (requestIdOf, as postId), the row's own included, so a link to any folded copy finds the row. */
+  foldedPostIds: string[];
 };
 
 export type AutomatchResult = {
@@ -151,7 +156,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const none = { strong: { before: 0, after: 0 }, fair: { before: 0, after: 0 } };
   if (crm.status !== "ok") return { result: { demand: usable.length, asks: asks.length, listings: 0, crmText: crm.text, strong: 0, fair: 0, dedupe: none, pairs: [] }, agents, listings: [], demand };
 
-  const active = crm.listings.filter((l) => l.status === "active");
+  const active = crm.listings.filter((l) => l.status === "active" && !listingTitleUnavailable(l.title));
   const areas = o.areas ?? areasOf(root, env, o.fetcher, taught);
   const knowledge = withTaught(resolveAreaKnowledge(join(dirname(root), "area-knowledge.json")), areaTaught);
   const scored = await automatchPairs(asks, active, areas, o.now ?? new Date(), knowledge);
@@ -163,10 +168,18 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const statuses = new PeriskopeStore(root).matchStatuses();
   const learned = learnFromFeedback(scored, statuses, postIdOf);
   const further = applyFurtherFeedback(learned, statuses, postIdOf);
+  // A listing's holding agent asking for their own listing is not a buyer: left out before the folding and the bands.
+  const others = further.filter((p) => !isListingHolderAsk(p.ask.sender, p.listing.agentId, agents));
+  // A marked copy (a status on this ask's request and listing) stands for its repost group.
+  const marks = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
+  const hasMark = (askId: string, listing: Listing) => {
+    const requestId = postIdOf(askId);
+    return requestId != null && marks.has(`${requestId}|${ourListingKey(listing)}`);
+  };
   const names = new Map<number, string>(agents.flatMap((a) => (a.name ? [[a.id, a.name] as const] : [])));
-  const groups = foldSameSenderPairs(further);
-  const dedupe = dedupeCounts(further);
-  const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId.get(p.ask.id), names, agents));
+  const groups = foldSameSenderPairs(others, hasMark);
+  const dedupe = dedupeCounts(others, hasMark);
+  const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId, names, agents));
   return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents, listings: crm.listings, demand };
 }
 
@@ -181,13 +194,20 @@ function areasOf(root: string, env: Env, fetcher: typeof fetch | undefined, taug
   return areaCache.resolver;
 }
 
-function rowOf(p: AutomatchGroup, d: SearchRow | undefined, names: Map<number, string>, agents: readonly SeamAgent[] = []): AutomatchRow {
+function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: Map<number, string>, agents: readonly SeamAgent[] = []): AutomatchRow {
+  const d = byId.get(p.ask.id);
   const holder = p.listing.agentId > 0 ? p.listing.agentId : null;
   const senderPhone = d?.senderPhone ?? p.ask.sender ?? "";
   const ourAgent = isOurAgentAsk({ sender: p.ask.sender, senderPhone, firm: d?.firm ?? null, senderName: d?.senderName ?? null }, agents);
+  const foldedPostIds = p.foldedAskIds.flatMap((id) => {
+    const messageId = byId.get(id)?.messageIds[0];
+    return messageId ? [requestIdOf(messageId)] : [];
+  });
   return {
     score: p.score,
     posts: p.posts,
+    asked: p.foldedAskIds.length,
+    foldedPostIds,
     band: bandOf(p.score) ?? "fair",
     reason: p.reason,
     ourAgent,

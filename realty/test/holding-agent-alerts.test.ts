@@ -221,6 +221,8 @@ test("holdingPairsOf drops the poster's number and the message body before the G
       reason: "same area",
       listingKey: KEY,
       posts: 1,
+      asked: 1,
+      foldedPostIds: [],
       ask: {
         id: "x",
         area: "Maraval",

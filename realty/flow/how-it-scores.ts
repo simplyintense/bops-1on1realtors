@@ -3,6 +3,7 @@ import { NEARBY_WRONG_AREA_POINTS } from "./agent-feedback.ts";
 import {
   AREA_IN_REGION,
   FAIR,
+  KIND_MISMATCH_PENALTY,
   RECENCY_TIERS,
   STRONG,
   WEIGHT,
@@ -18,7 +19,7 @@ import type { Listing } from "./source.ts";
 
 /**
  * The Auto-Match "How it scores" guide: every figure is taken from the live scoring constants
- * (WEIGHT, STRONG, FAIR, AREA_IN_REGION, RECENCY_TIERS, PRICE_BAND, the furnishing penalties,
+ * (WEIGHT, STRONG, FAIR, AREA_IN_REGION, RECENCY_TIERS, PRICE_BAND, the furnishing and kind penalties,
  * and NEARBY_WRONG_AREA_POINTS). The worked examples call scorePair. Portable: no node:*, no next.
  */
 
@@ -55,6 +56,7 @@ export type HowItScoresGuide = {
     ffeVsFf: number;
     ffEqualsFfe: boolean;
   };
+  kindMismatch: { penalty: number };
   recency: readonly { maxDays: number; points: number }[];
   noPenalty: readonly string[];
   teachAndFeedback: readonly string[];
@@ -248,10 +250,12 @@ export function howItScoresGuide(): HowItScoresGuide {
       ffeVsFf,
       ffEqualsFfe: ffeVsFf === 0 && ffVsFfe === 0,
     },
+    kindMismatch: { penalty: KIND_MISMATCH_PENALTY },
     recency: RECENCY_TIERS.map(([maxDays, points]) => ({ maxDays, points })),
     noPenalty: [
       furnishingNoPenaltyLine(),
       `A furnished or FFE request against an unfurnished rental (or the other way around) loses ${pointsWord(hardMismatch)}, and the score cannot reach a strong match (it is capped at ${FURNISHING_MISMATCH_SCORE_CAP}). A listing marked “furnishing flexible” (the owner is willing to furnish or unfurnish) takes no furnishing penalty and no cap.`,
+      `A request for only a house against an apartment or condo, a request for a standalone house against a townhouse or apartment, or a request for only an apartment against a house loses ${pointsWord(KIND_MISMATCH_PENALTY)}. A request that names more than one kind, a villa, or “home” alone, and a listing whose type is not known, take no penalty.`,
       "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty.",
     ],
     teachAndFeedback: [

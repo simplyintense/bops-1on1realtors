@@ -105,6 +105,15 @@ export function isOurAgentAsk(
   return false;
 }
 
+/**
+ * True when the ask came from the agent who holds the listing (the CRM agent whose id is the listing's agentId, by phone). An agent
+ * asking for their own listing isn't a buyer, so Automatch leaves it out. Other 1on1 agents' asks are not this. Pure.
+ */
+export function isListingHolderAsk(sender: string | null | undefined, listingAgentId: number, agents: readonly { id: number; phone?: string | null }[]): boolean {
+  if (!(listingAgentId > 0)) return false;
+  return sameSender(sender, agents.find((a) => a.id === listingAgentId)?.phone);
+}
+
 /** An outcome on this listing that should stop a later similar alert. */
 export function outcomeSuppressesAlert(status: MatchStatus, reason?: FeedbackReason | null): boolean {
   if ((OUTCOME_SUPPRESSES_ALERT as readonly string[]).includes(status)) return true;
