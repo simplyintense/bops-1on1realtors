@@ -1,4 +1,4 @@
-import { ownerAllowed } from "../../lib/gate.ts";
+import { deskAdminAllowed } from "../../lib/gate.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import { bandOf } from "../flow/automatch.ts";
 import { liveDesk } from "../flow/live-match.ts";
@@ -53,7 +53,7 @@ export async function setNotALead(request: Request, o: NotALeadOptions = {}): Pr
   const store = new PeriskopeStore(root);
   const messageId = messageIdOf(store, post.requestId);
   if (!messageId) return { status: 404, body: { error: "That request isn't on the desk." } };
-  if (!ownerAllowed(by, env) && !(await agentSees(post.requestId, by, { ...o, env, root }))) {
+  if (!deskAdminAllowed(by, env) && !(await agentSees(post.requestId, by, { ...o, env, root }))) {
     return { status: 403, body: { error: "That request isn't yours." } };
   }
   return exclusive((): Reply => {

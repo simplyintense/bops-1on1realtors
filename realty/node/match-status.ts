@@ -4,7 +4,7 @@ import { demandContextFromAsk } from "./automatch-alert-reply.ts";
 import { requestLineOf } from "../flow/reason-review.ts";
 import { exclusive, staffAccess, staffEmail, type Reply } from "./periskope-intake.ts";
 import { addPendingReasonReview } from "./reason-review.ts";
-import { ownerAllowed } from "../../lib/gate.ts";
+import { deskAdminAllowed } from "../../lib/gate.ts";
 import { deskHolds, liveDesk } from "../flow/live-match.ts";
 import { crmSeamFromEnv } from "./crm-shared.ts";
 import type { CrmSeam } from "../flow/crm-seam.ts";
@@ -49,7 +49,7 @@ export async function setMatchFollowUp(request: Request, o: FollowOptions = {}):
   const rows = new PeriskopeStore(root).live();
   const live = rows.find((r) => r.requestId === post.requestId);
   let onDesk = !!live && [...live.matches, ...(live.ours ?? [])].some((m) => listingKey(m) === post.listingKey);
-  if (onDesk && !ownerAllowed(by, env)) {
+  if (onDesk && !deskAdminAllowed(by, env)) {
     // An agent: only a match in the desk view built for them (the same scoping the desk page uses).
     const agents = await (o.seam ?? crmSeamFromEnv(env)).agents().catch(() => []);
     onDesk = deskHolds(liveDesk({ email: by, owner: false, agents, rows, showHidden: true }), post.requestId, post.listingKey);

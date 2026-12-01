@@ -26,14 +26,14 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Staff desk · 1on1 Realtors", robots: { index: false, follow: false } };
 
 export default async function RealtyDesk({ searchParams }: { searchParams: Promise<QueryParams> }) {
-  const { email, owner } = await viewer();
+  const { email, deskAdmin } = await viewer();
   const raw = await searchParams;
   const showHidden = (Array.isArray(raw.hidden) ? raw.hidden[0] : raw.hidden) === "1";
   const attention = firstParam(raw, "attention") === "1";
   // Never throws out of the page: a failure is the panel's error state.
   const recs = await staffRecommendations({ email, showHidden }).catch(() => null);
   const leads = await staffLeads({ email, showHidden, attention }).catch(() => null);
-  const feedStatus = showFeedStatus(owner) ? webhookStatusLabel(readWebhookStatus(periskopeRoot())) : null;
+  const feedStatus = showFeedStatus(deskAdmin) ? webhookStatusLabel(readWebhookStatus(periskopeRoot())) : null;
   const leadWindow = pageWindow({ page: raw.page, pageSize: CARD_PAGE_SIZE, total: leads?.cards.length ?? 0 });
   const leadPage = leads ? slicePage(leads.cards, leadWindow) : [];
   const leadView = leads ? { ...leads, cards: leadPage, groups: groupLeadCards(leadPage) } : leads;
@@ -71,13 +71,13 @@ export default async function RealtyDesk({ searchParams }: { searchParams: Promi
           Automatch leads
         </h2>
         <p className="rt-muted mt-2 text-sm">
-          {leadsSectionCopy(owner)}
+          {leadsSectionCopy(deskAdmin)}
         </p>
         <div className="mt-4">
           <LeadCardHashPage ids={(leads?.cards ?? []).map((c) => leadCardId(c.requestId, c.listingKey))} pageSize={CARD_PAGE_SIZE} path="/realty/desk" raw={raw} />
           <LeadCards
             view={leadView}
-            owner={owner}
+            owner={deskAdmin}
             showHidden={showHidden}
             toggleHref={hrefWithParams("/realty/desk", raw, { hidden: showHidden ? undefined : "1", page: undefined })}
             attention={attention}

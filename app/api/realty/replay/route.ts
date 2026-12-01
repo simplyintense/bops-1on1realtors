@@ -1,4 +1,4 @@
-import { ownerAccess } from "@/realty/node/periskope-intake.ts";
+import { deskAdminAccess } from "@/realty/node/periskope-intake.ts";
 import { replaySamples } from "@/realty/node/replay.ts";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
  *   POST → 200 { ranAt, market, messages: [{ id, expect, result, request, label, status, matches }], duplicate }
  */
 export async function POST(request: Request) {
-  const denied = await ownerAccess(request);
+  const denied = await deskAdminAccess(request);
   if (denied) return Response.json(denied.body, { status: denied.status });
   try {
     return Response.json(await replaySamples());

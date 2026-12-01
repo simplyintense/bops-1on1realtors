@@ -1,4 +1,4 @@
-import { ownerAllowed } from "../../lib/gate.ts";
+import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { leadsView, sentAlertKeys, type LeadsView } from "../flow/automatch-leads.ts";
 import { agentIdOf } from "../flow/automatch-scope.ts";
 import { runtimeEnv } from "../flow/env.ts";
@@ -47,7 +47,7 @@ async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean 
   store.recordMatchSeen(
     result.pairs.filter((p) => bandOf(p.score) === "strong" && p.ask.postId).map((p) => ({ requestId: p.ask.postId as string, listingKey: p.listingKey, at: now.toISOString() })),
   );
-  const owner = ownerAllowed(o.email, env);
+  const owner = deskAdminAllowed(o.email, env);
   const agentId = agentIdOf(o.email, agents);
   const view = scopeAutomatch(result, { owner, agentId, agentFilter: o.agentFilter });
   const leads = leadsView(view.pairs, {
@@ -73,7 +73,7 @@ export async function leadAccess(requestId: string, listingKey: string, o: LeadO
   // A request folded into another row (a repost) still finds its lead: its own post id is in the row's foldedPostIds.
   const row = result.pairs.find((p) => bandOf(p.score) === "strong" && (p.ask.postId === requestId || p.foldedPostIds.includes(requestId)) && p.listingKey === listingKey);
   if (!row) return null;
-  const owner = ownerAllowed(o.email, env);
+  const owner = deskAdminAllowed(o.email, env);
   const agentId = agentIdOf(o.email, agents);
   return { row, allowed: owner || (row.listing.agentId != null && row.listing.agentId === agentId) };
 }

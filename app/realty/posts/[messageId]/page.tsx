@@ -19,11 +19,11 @@ export const metadata: Metadata = { title: "Post · 1on1 Realtors staff", robots
  * never carries the group name or chat id unless the viewer is an owner.
  */
 export default async function PostDetailPage({ params }: { params: Promise<{ messageId: string }> }) {
-  const { owner, staff } = await viewer();
+  const { owner, staff, deskAdmin } = await viewer();
   if (!staffMayOpen({ owner, staff })) redirect("/realty/desk");
   const { messageId } = await params;
   const store = new PeriskopeStore(periskopeRoot());
-  const post = findPostView(store, messageId, owner, true);
+  const post = findPostView(store, messageId, deskAdmin, true);
   if (!post) notFound();
   const photos = photoIndex(store);
   const hashes = photos.photos.get(post.messageId) ?? [];
@@ -43,13 +43,13 @@ export default async function PostDetailPage({ params }: { params: Promise<{ mes
     ["Buy or rent", post.intent ?? post.listingType ?? ""],
     ["Property class", post.propertyClass ?? ""],
     ["Parsed notes", post.notes ?? ""],
-    ...(owner ? [["Matches", `${post.matchCount} (${post.marketMatches} market, ${post.crmMatches} ours)`] as [string, string]] : []),
+    ...(deskAdmin ? [["Matches", `${post.matchCount} (${post.marketMatches} market, ${post.crmMatches} ours)`] as [string, string]] : []),
   ];
 
   return (
     <main className="mx-auto w-full max-w-3xl px-5 py-10">
       <p className="rt-eyebrow">Staff · read-only</p>
-      {owner ? (
+      {deskAdmin ? (
         <p className="rt-muted mt-2">
           <Link href="/realty/posts" className="underline">
             All posts

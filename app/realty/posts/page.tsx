@@ -17,10 +17,10 @@ export const metadata: Metadata = { title: "All posts · 1on1 Realtors staff", r
  * text next to the parse (any staff member). The group name and chat id stay owners' only: listPostPage adds them only for an owner.
  */
 export default async function PostsPage({ searchParams }: { searchParams: Promise<QueryParams> }) {
-  const { owner } = await viewer();
+  const { deskAdmin } = await viewer();
   const raw = await searchParams;
   const store = new PeriskopeStore(periskopeRoot());
-  const { window: w, rows: posts } = resolvePage(raw.page, PAGE_SIZE, (offset, limit) => listPostPage(store, owner, { limit, offset }));
+  const { window: w, rows: posts } = resolvePage(raw.page, PAGE_SIZE, (offset, limit) => listPostPage(store, deskAdmin, { limit, offset }));
 
   return (
     <main className="mx-auto w-full max-w-6xl px-5 py-10">

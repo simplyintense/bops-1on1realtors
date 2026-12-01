@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path";
-import { ownerAllowed } from "../../lib/gate.ts";
+import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
@@ -250,7 +250,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
 export async function staffAutomatch(o: StaffOptions): Promise<{ owner: false } | ({ owner: boolean } & ScopedAutomatch)> {
   const env = o.env ?? runtimeEnv();
   if (!o.email && !ownerAllowed(null, env)) return { owner: false };
-  const owner = ownerAllowed(o.email, env);
+  const owner = deskAdminAllowed(o.email, env);
   const { result, agents } = await automatchRun({ ...o, env });
   return { owner, ...scopeAutomatch(result, { owner, agentId: agentIdOf(o.email, agents), agentFilter: o.agentFilter }) };
 }

@@ -147,14 +147,15 @@ test("staff (agent and teacher): the Bot Workspace page goes to the desk, and it
   }
 });
 
-test("How it scores is owner-only: an agent or teacher is sent to the desk, a signed-out visitor signs in, an owner passes", async () => {
+test("How it scores is desk-admin: an agent is sent to the desk, a teacher or owner passes, a signed-out visitor signs in", async () => {
   const path = "/realty/automatch/how-it-scores";
   const agent = await session(AGENT);
   const teacher = await session(TEACHER);
   const owner = await session(OWNER);
   assert.equal(await decide(path, "GET", `bops_gate=${agent}`), "desk");
   assert.equal(await decide(path, "HEAD", `bops_gate=${agent}`), "desk");
-  assert.equal(await decide(path, "GET", `bops_gate=${teacher}`), "desk");
+  assert.equal(await decide(path, "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide(path, "HEAD", `bops_gate=${teacher}`), "pass");
   assert.equal(await decide(path, "GET", ""), "sign-in");
   assert.equal(await decide(path, "GET", `bops_gate=${owner}`), "pass");
   assert.equal(await decide("/realty/automatch", "GET", `bops_gate=${agent}`), "pass", "the Automatch list stays open to staff");
@@ -191,7 +192,7 @@ test("the owner keeps the Bot Workspace page and its APIs; a teacher gets none o
   assert.equal(await decide("/api/state", "POST", `bops_gate=${teacher}`), "forbidden");
   assert.equal(await decide("/api/bots", "POST", `bops_gate=${teacher}`), "forbidden");
   assert.equal(await decide("/api/realty/learn", "POST", `bops_gate=${teacher}`), "pass", "the teach API is still the teacher's");
-  assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${teacher}`), "forbidden", "a teacher who is not an owner cannot review reasons");
+  assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${teacher}`), "pass", "a teacher may review reasons");
   assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${owner}`), "pass", "an owner can review reasons");
 });
 
@@ -202,7 +203,9 @@ test("owners reach every page and API, as before", async () => {
   }
 });
 
-test("teachers reach the teach page (as every staff member does) and its POST APIs, and nothing owners-only", async () => {
+const WORKSPACE_OWNER_APIS = ["/api/members", "/api/workspaces", "/api/vnc", "/api/call", "/api/routines", "/api/mail"];
+
+test("teachers reach the teach page, its POST APIs, and the desk-admin APIs; Bot Workspace APIs stay closed", async () => {
   const teacher = await session(TEACHER);
   assert.equal(await decide("/realty/learn", "GET", `bops_gate=${teacher}`), "pass");
   assert.equal(await decide("/api/realty/learn", "POST", `bops_gate=${teacher}`), "pass");
@@ -211,7 +214,16 @@ test("teachers reach the teach page (as every staff member does) and its POST AP
     assert.equal(await decide(path, method, `bops_gate=${teacher}`), "pass", `${method} ${path}`);
   }
   assert.equal(await decide("/api/vault", "GET", `bops_gate=${teacher}`), "forbidden");
-  for (const api of OWNER_ONLY_APIS) assert.equal(await decide(api, "POST", `bops_gate=${teacher}`), "forbidden", api);
+  assert.equal(await decide("/api/realty/search", "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/search/export", "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/automatch-alert", "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/automatch-alert", "POST", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/replay", "POST", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/admin-digest", "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/posts", "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/posts/3fa9c2d1e8b74f60a1b2c3d4", "GET", `bops_gate=${teacher}`), "pass");
+  assert.equal(await decide("/api/realty/learn/reason-review", "POST", `bops_gate=${teacher}`), "pass");
+  for (const api of WORKSPACE_OWNER_APIS) assert.equal(await decide(api, "POST", `bops_gate=${teacher}`), "forbidden", api);
 });
 
 test("an agent can't teach: the teach APIs are teacher-only, while the teach page is open to every staff member", async () => {
@@ -442,10 +454,10 @@ test("no 'Bops' in agent-visible text on the desk and online search (components 
   }
 });
 
-test("the desk page draws the feed status line only through showFeedStatus(owner), and the lead cards take their label from leadLabel", () => {
+test("the desk page draws the feed status line only through showFeedStatus(deskAdmin), and the lead cards take their label from leadLabel", () => {
   const page = codeOnly(readFileSync(join(DESK_DIR, "page.tsx"), "utf8"));
-  assert.match(page, /showFeedStatus\(owner\)/, "the feed status is gated on the owner");
-  assert.match(page, /\{leadsSectionCopy\(owner\)\}/, "the lead section copy comes from leadsSectionCopy");
+  assert.match(page, /showFeedStatus\(deskAdmin\)/, "the feed status is gated on desk admins");
+  assert.match(page, /\{leadsSectionCopy\(deskAdmin\)\}/, "the lead section copy comes from leadsSectionCopy");
   const cards = codeOnly(readFileSync(join(DESK_DIR, "lead-cards.tsx"), "utf8"));
   assert.doesNotMatch(cards, /Lead · score/, "the label comes from leadLabel, which gives owners the score");
   assert.match(cards, /leadLabel\(owner, c\.score\)/);

@@ -1,4 +1,4 @@
-import { ownerAccess } from "@/realty/node/periskope-intake.ts";
+import { deskAdminAccess } from "@/realty/node/periskope-intake.ts";
 import { SearchInputError, searchInputFrom, withSearchStore } from "@/realty/node/search-store.ts";
 import { periskopeRoot } from "@/realty/node/periskope-root.ts";
 
@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
  *   GET → 200 { kind, total, limit, offset, rows } · 400 { error } for a bad filter
  */
 export async function GET(request: Request) {
-  const denied = await ownerAccess(request);
+  const denied = await deskAdminAccess(request);
   if (denied) return Response.json(denied.body, { status: denied.status });
   try {
     const input = searchInputFrom(new URL(request.url).searchParams);

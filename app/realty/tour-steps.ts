@@ -129,7 +129,7 @@ export function buildTourSteps(viewer: { owner: boolean; teacher: boolean }): To
       steps.push({ id: `${slug}:nav`, page: p.href, target: navTourId(p.href), card: "near", title: page.nav.title, text: page.nav.text });
     }
     for (const s of page.sections) {
-      if (s.ownerOnly && !viewer.owner) continue;
+      if (s.ownerOnly && !viewer.owner && !viewer.teacher) continue;
       steps.push({ id: `${slug}:${s.key}`, page: p.href, target: s.target, card: "near", title: s.title, text: s.text });
     }
   }

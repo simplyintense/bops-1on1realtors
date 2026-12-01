@@ -16,8 +16,8 @@ export const metadata: Metadata = { title: "How it scores · Automatch · 1on1 R
 const BANNED = /bops|periskope|\bfly\b|supabase|internal host|data path/i;
 
 export default async function HowItScoresPage() {
-  const { owner } = await viewer();
-  if (!owner) redirect("/realty/desk");
+  const { deskAdmin } = await viewer();
+  if (!deskAdmin) redirect("/realty/desk");
 
   const guide = howItScoresGuide();
   const textDump = JSON.stringify(guide);
