@@ -24,6 +24,23 @@ export function parseListingType(raw: string | null | undefined): RecordListingT
   return undefined;
 }
 
+/**
+ * General words for a kind of place or a deal. Alone they say nothing about where a post is or whether it is for sale or rent
+ * ("Apartments for rent in Santa Cruz" and an ad for apartments in Maraval both contain "apartments"), so a term that is only one
+ * of these may name a type but never a place, a development or sale/rent. Singular and plural both count.
+ */
+const BARE_TYPE_WORDS = new Set(
+  [
+    "apartment", "apt", "flat", "unit", "house", "home", "townhouse", "town house", "condo", "condominium", "villa", "bungalow", "studio",
+    "land", "lot", "commercial", "property", "listing", "bedroom", "bed", "sale", "rent", "rental", "lease", "let",
+  ].flatMap((w) => [w, `${w}s`]).concat("properties"),
+);
+
+/** True when the term is nothing but one general type or deal word (apartments, house, sale, rent, townhouses…). */
+export function isBareTypeWord(term: string | null | undefined): boolean {
+  return BARE_TYPE_WORDS.has((term ?? "").trim().toLowerCase().replace(/\s+/g, " "));
+}
+
 export type PlaceFields = { area: string | null; development: string | null; type: string | null; listingType: string | null };
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

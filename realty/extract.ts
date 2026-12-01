@@ -272,7 +272,7 @@ export const AREAS = [
   "Cocorite", "Belmont", "Barataria", "San Juan", "Morvant", "El Socorro", "Piarco", "Freeport", "Claxton Bay", "Penal", "Siparia",
   "Sangre Grande", "Mayaro", "Moka", "Haleland Park", "Bayshore", "Long Circular", "Lange Park", "Endeavour", "Cunupia",
   "Scarborough", "Crown Point", "Bon Accord", "Buccoo", "Black Rock", "Plymouth", "Mt Irvine", "Mount Irvine", "Lowlands", "Canaan",
-  "Signal Hill", "Tobago", "Trinidad",
+  "Signal Hill", "Gopaul Lands", "Tobago", "Trinidad",
 ].sort((a, b) => b.length - a.length);
 
 const CANON: Record<string, string> = {
@@ -286,6 +286,7 @@ const CANON: Record<string, string> = {
   pos: "Port of Spain",
   "p.o.s": "Port of Spain",
   "p.o.s.": "Port of Spain",
+  "gopaul lands": "San Fernando",
   diego: "Diego Martin",
   chag: "Chaguanas",
 };

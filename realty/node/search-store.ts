@@ -4,7 +4,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, st
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DEVELOPMENTS } from "../extract.ts";
-import { applyKnownTerms, bestGuess, parseListingType, termIn, type KnownTerm, type RecordListingType } from "../flow/knowledge.ts";
+import { applyKnownTerms, bestGuess, isBareTypeWord, parseListingType, termIn, type KnownTerm, type RecordListingType } from "../flow/knowledge.ts";
 import { ASK_FOLD_DAYS, sameDemandAsk, type AskFacts } from "../flow/ask-match.ts";
 import { USD_TO_TTD } from "../flow/fx.ts";
 import type { AreaKnowledgeIndex } from "../flow/area-knowledge.ts";
@@ -747,7 +747,12 @@ export class SearchStore {
     return this.db
       .prepare("SELECT term, area, development, type, listing_type FROM knowledge WHERE kind IN ('place', 'development', 'alias', 'rule') AND term IS NOT NULL ORDER BY length(term) DESC, term ASC")
       .all()
-      .map((r) => ({ term: String(r.term), area: str(r.area), development: str(r.development), type: str(r.type), listingType: str(r.listing_type) }));
+      .map((r) => {
+        const term = String(r.term);
+        // A bare type word taught before the guard (validateTeach) existed may still be stored: it keeps its type, never a place or sale/rent.
+        if (isBareTypeWord(term)) return { term, area: null, development: null, type: str(r.type), listingType: null };
+        return { term, area: str(r.area), development: str(r.development), type: str(r.type), listingType: str(r.listing_type) };
+      });
   }
 
   /**
@@ -1340,6 +1345,9 @@ function validateTeach(input: TeachInput): ValidTeach {
   const listingTypeRaw = clean(input.listingType, 12);
   const listingType = listingTypeRaw ? parseListingType(listingTypeRaw) : null;
   if (listingTypeRaw && listingType === undefined) throw new SearchInputError("listingType must be sale, rent or shortlet.");
+  if (term && isBareTypeWord(term) && (area || development || listingType)) {
+    throw new SearchInputError(`"${term}" is too general to set a place or sale/rent: it is in too many posts. Use a more specific word, such as a street or development name.`);
+  }
   const mapping = !!(area || development || type);
   if (!term && (mapping || listingType)) throw new SearchInputError("A place, type or sale/rent needs a term: the words in posts it should match.");
   const note = clean(input.note, 2000) ?? answer;

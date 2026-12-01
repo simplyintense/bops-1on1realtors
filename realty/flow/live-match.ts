@@ -359,7 +359,8 @@ function ourReason(r: LiveRequest, l: Listing, where: string): string {
 
 /** The request from the parser's facts. Intent falls back to sale/rent from the budget (listingTypeOf). */
 export function liveRequestOf(f: Facts): LiveRequest {
-  const type = listingTypeOf(f);
+  // A short let is neither a sale nor a long-term rent, so it has no intent here and meets none of our listings.
+  const type = f.listingType === "shortlet" ? null : listingTypeOf(f);
   return {
     intent: type === "rent" ? "rent" : type === "sale" ? "buy" : null,
     area: f.area,
