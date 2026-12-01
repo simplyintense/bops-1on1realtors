@@ -6,6 +6,7 @@ import { moneyLabel } from "./market-search.ts";
 import type { MatchItem } from "./recommendations.ts";
 import type { PostCategory } from "./periskope.ts";
 import { taughtPlaceOf } from "./taught-areas.ts";
+import { placeSnippets } from "./place-guess.ts";
 import type { Listing } from "./source.ts";
 
 /**
@@ -49,15 +50,6 @@ export function foldPrice(existing: PriceRangeRow | null, price: number, at: str
 
 export type UnknownPlace = { name: string; count: number; firstSeenAt: string; lastSeenAt: string };
 
-const SKIP_HINTS = new Set(
-  [
-    "Search", "Budget", "Trinidad", "Tobago", "WhatsApp", "Anyone", "Someone", "Please", "Hello", "Good", "Hi",
-    "Need", "Looking", "Client", "Agent", "Agents", "Thanks", "Thank", "Available", "Listing", "Price", "Contact",
-    "Call", "Today", "Tomorrow", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
-    "Sale", "Rent", "Bedroom", "Bedrooms", "Apartment", "House", "Townhouse", "Unit", "Units", "Ttd", "Usd",
-  ].map((s) => s.toLowerCase()),
-);
-
 const areaLookup = new Set(
   [...AREAS, ...AREAS.map((a) => a.replace(/\./g, ""))].map((a) => a.toLowerCase()),
 );
@@ -73,19 +65,13 @@ export function knownPlaceName(name: string, index: AreaKnowledgeIndex | null | 
   return alreadyKnown(name) || !!parseRegion(name) || isCentralAreaGroup(name) || !!knowledgeOf(index, name) || !!taughtPlaceOf(index?.taught, name);
 }
 
-/** Place-like names after in/at/near/around that are not in the gazetteer. Never returns message text. */
+/**
+ * Place-like names in a post that the matcher doesn't know: the snippets placeSnippets reads (after in/at/near/around/for, or
+ * opening a clause), minus the known ones and the junk. Never returns message text beyond these short names.
+ */
 export function unknownPlaceHints(text: string): string[] {
   const known = new Set([...findAreas(text), ...findDevelopments(text).map((d) => d.name)].map((s) => s.toLowerCase()));
-  const out: string[] = [];
-  const re = /\b(?:in|at|near|around)\s+([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){0,3})/g;
-  for (const m of text.matchAll(re)) {
-    const name = (m[1] ?? "").replace(/[.,;:!?]+$/g, "").trim();
-    if (!name || name.length < 3 || name.length > 40) continue;
-    if (known.has(name.toLowerCase()) || alreadyKnown(name) || SKIP_HINTS.has(name.toLowerCase())) continue;
-    if (/\d/.test(name) || /^(TT|US)\$/i.test(name)) continue;
-    if (!out.some((n) => n.toLowerCase() === name.toLowerCase())) out.push(name);
-  }
-  return out;
+  return placeSnippets(text).filter((name) => !known.has(name.toLowerCase()) && !alreadyKnown(name));
 }
 
 const areaTextKey = (s: string) => s.replace(/[–—]/g, "-").trim().replace(/\s+/g, " ").toLowerCase();

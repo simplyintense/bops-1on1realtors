@@ -746,6 +746,9 @@ export type KindOverride = {
   development?: string | null;
   type?: string | null;
   listingType?: "sale" | "rent" | "shortlet" | null;
+  /** A per-post price and currency (a teacher's reading of a bare budget, e.g. "Budget 2.7"). Applies to this post only. */
+  price?: number | null;
+  currency?: "TTD" | "USD" | null;
   status?: "ignored" | "parked" | null;
   priority?: "low" | null;
   by?: string | null;
@@ -768,6 +771,7 @@ export function applyRecordOverride(post: PostRecord, over: KindOverride): PostR
   if (over.listingType === "sale" || over.listingType === "rent" || over.listingType === "shortlet") {
     next = { ...next, listingType: over.listingType };
   }
+  if (over.price != null && over.price > 0) next = { ...next, price: over.price, currency: over.currency ?? next.currency ?? "TTD" };
   return next;
 }
 

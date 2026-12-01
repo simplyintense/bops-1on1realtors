@@ -52,3 +52,17 @@ export function readingOf(text: string, terms: readonly KnownTerm[], taught: Tau
     type: facts.type,
   };
 }
+
+/**
+ * The post text split around the first place the question asks about, for the card to mark ("<mark>" or "<strong>"). Case-insensitive,
+ * whole words only, so "Champ Fleurs" marks "CHAMP FLEURS" and "Circle" does not mark "Columbus Circle" alone. No snippet: one part.
+ */
+export function highlightParts(text: string, snippet: string | null): { text: string; hit: boolean }[] {
+  if (!snippet) return [{ text, hit: false }];
+  const esc = snippet.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  const m = new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, "iu").exec(text);
+  if (!m) return [{ text, hit: false }];
+  const before = text.slice(0, m.index);
+  const after = text.slice(m.index + m[0].length);
+  return [before, { text: m[0], hit: true }, after].filter((p) => (typeof p === "string" ? p !== "" : true)).map((p) => (typeof p === "string" ? { text: p, hit: false } : p));
+}

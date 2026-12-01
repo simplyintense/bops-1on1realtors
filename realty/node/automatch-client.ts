@@ -325,9 +325,11 @@ const isLive = (row: SearchRow): boolean => row.status !== "ignored" && row.stat
  */
 export function supplyListingOf(row: SearchRow): Listing | null {
   if (row.listingType !== "sale" && row.listingType !== "rent") return null;
-  const place = placeWithoutRegion(row.area ?? row.development ?? "");
+  const place = placeWithoutRegion(row.area ?? row.development ?? row.matchArea ?? "");
   const kind = row.type ?? "property";
+  const guessed = row.area == null && row.development == null && row.matchArea != null;
   return {
+    ...(guessed ? { areaGuess: true } : {}),
     id: row.id,
     title: row.beds != null ? `${row.beds} bed ${kind}` : kind,
     listingType: row.listingType,

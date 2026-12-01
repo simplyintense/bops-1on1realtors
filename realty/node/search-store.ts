@@ -8,7 +8,8 @@ import { applyKnownTerms, bestGuess, parseListingType, termIn, type KnownTerm, t
 import { ASK_FOLD_DAYS, sameDemandAsk, type AskFacts } from "../flow/ask-match.ts";
 import { USD_TO_TTD } from "../flow/fx.ts";
 import type { AreaKnowledgeIndex } from "../flow/area-knowledge.ts";
-import { withTaught, type AreaTeachFile, type TaughtAreas } from "../flow/taught-areas.ts";
+import { placeKey, withTaught, type AreaTeachFile, type TaughtAreas } from "../flow/taught-areas.ts";
+import { closestPlace, placeCandidates, placeSnippets, type PlaceCandidate, type PlaceGuess } from "../flow/place-guess.ts";
 import type { FlagInput, FlaggedMatch } from "../flow/flag-match.ts";
 import { looksLikeEmptyListingAsk, reparsePost, type KindOverride, type PostRecord } from "../flow/periskope.ts";
 import { dateAst } from "./group-posts.ts";
@@ -117,6 +118,11 @@ export type SearchRow = {
   messageIds: string[];
   area: string | null;
   development: string | null;
+  /**
+   * The place the matcher uses for a post whose text names no known place, and whose name is a pending guess (see place_guesses).
+   * Never shown as the post's area: the display reads `area`, and only the matcher and the area filter read this.
+   */
+  matchArea?: string | null;
   price: number | null;
   currency: string | null;
   beds: number | null;
@@ -217,6 +223,7 @@ type Item = {
   category: string;
   area: string | null;
   development: string | null;
+  matchArea: string | null;
   price: number | null;
   currency: string | null;
   beds: number | null;
@@ -246,7 +253,7 @@ type Rec = Omit<Item, "messageId" | "groupName" | "promoted" | "sentAt"> & {
 const RECORD_COLS = [
   "id", "kind", "sender_phone", "sender_name", "firm", "category", "chat_id", "first_sent_at", "last_sent_at", "times_seen",
   "group_names", "message_ids", "area", "development", "price", "currency", "beds", "beds_max", "baths", "type", "listing_type", "intent",
-  "property_class", "notes", "original_text",
+  "property_class", "notes", "original_text", "match_area",
 ] as const;
 
 const INDEXED = ["area", "development", "price", "beds", "type", "listing_type", "sender_phone", "first_sent_at", "last_sent_at"] as const;
@@ -255,11 +262,11 @@ const INDEXED = ["area", "development", "price", "beds", "type", "listing_type",
  * Normalize one JSONL row. The file it came from sets the side; a row that can't be keyed or dated is skipped. Taught terms
  * fill whatever the row leaves empty (never overwrite), so a record stored before a term was taught is read with it too.
  */
-function toItem(raw: SourceRow, side: Side, terms: readonly KnownTerm[], over?: KindOverride): Item | null {
+function toItem(raw: SourceRow, side: Side, terms: readonly KnownTerm[], over?: KindOverride, guessFor?: (text: string) => string | null): Item | null {
   const messageId = str(raw.messageId);
   const at = typeof raw.sentAt === "string" ? Date.parse(raw.sentAt) : NaN;
   if (!messageId || !Number.isFinite(at)) return null;
-  const price = num(raw.price);
+  const price = over?.price != null && over.price > 0 ? over.price : num(raw.price);
   const text = str(raw.originalText) ?? "";
   const row = { area: str(raw.area), development: str(raw.development), type: str(raw.type), listingType: str(raw.listingType) };
   if (over?.area) row.area = over.area;
@@ -269,6 +276,8 @@ function toItem(raw: SourceRow, side: Side, terms: readonly KnownTerm[], over?: 
   const fields = applyKnownTerms(row, text, terms);
   const beds = num(raw.beds);
   if (over?.status === "ignored" || looksLikeEmptyListingAsk(text, { ...fields, price, beds })) return null;
+  // A pending guess feeds the matcher only: the parsed area, the tab and the queue are the same with or without it.
+  const matchArea = !fields.area && !fields.development && guessFor ? guessFor(text) : null;
   const vague = isVague({ ...fields, price });
   const parked = over?.status === "parked";
   const promoted = isVague({ area: str(raw.area), development: str(raw.development), type: str(raw.type), price }) && !vague;
@@ -287,8 +296,9 @@ function toItem(raw: SourceRow, side: Side, terms: readonly KnownTerm[], over?: 
     category: str(raw.category) ?? side,
     area: fields.area,
     development: fields.development,
+    matchArea,
     price,
-    currency: str(raw.currency),
+    currency: over?.currency ?? str(raw.currency),
     beds,
     bedsMax: num(raw.bedsMax),
     baths: num(raw.baths),
@@ -368,6 +378,7 @@ function dedupe(items: Item[]): Rec[] {
         Object.assign(hit, {
           area: it.area,
           development: it.development,
+          matchArea: it.matchArea,
           price: it.price,
           currency: it.currency,
           beds: it.beds,
@@ -406,6 +417,7 @@ function dedupe(items: Item[]): Rec[] {
       messageIds: [it.messageId],
       area: it.area,
       development: it.development,
+      matchArea: it.matchArea,
       price: it.price,
       currency: it.currency,
       beds: it.beds,
@@ -591,6 +603,24 @@ function ensureSchema(db: DatabaseSync): void {
       flagged_at TEXT NOT NULL,
       resolved_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS place_guesses (
+      snippet_key TEXT PRIMARY KEY,
+      snippet TEXT NOT NULL,
+      canonical TEXT NOT NULL,
+      area TEXT,
+      development TEXT,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'rejected', 'promoted')),
+      created_at TEXT NOT NULL,
+      decided_at TEXT,
+      decided_by TEXT
+    );
+    CREATE TABLE IF NOT EXISTS question_skips (
+      kind TEXT NOT NULL,
+      skip_key TEXT NOT NULL,
+      skipped_by TEXT,
+      skipped_at TEXT NOT NULL,
+      PRIMARY KEY (kind, skip_key)
+    );
     CREATE VIRTUAL TABLE IF NOT EXISTS search_text USING fts5(tab UNINDEXED, record_id UNINDEXED, body, tokenize = 'unicode61 remove_diacritics 2');
   `);
   // The old owner alias table is folded into knowledge once, then dropped (INSERT OR IGNORE keeps a re-run harmless).
@@ -599,7 +629,7 @@ function ensureSchema(db: DatabaseSync): void {
       SELECT 'alias', term, area, development, type, 'taught', updated_at, NULL FROM aliases;
       DROP TABLE aliases;`);
   }
-  const EXTRA_COLS = ["explanation TEXT", "explained_at TEXT", "status TEXT", "priority TEXT", "beds_max INTEGER"];
+  const EXTRA_COLS = ["explanation TEXT", "explained_at TEXT", "status TEXT", "priority TEXT", "beds_max INTEGER", "match_area TEXT"];
   db.exec(recordTableSql("supply", EXTRA_COLS) + ";\n" + recordTableSql("demand", EXTRA_COLS) + ";\n" + recordTableSql("needs_explanation", EXTRA_COLS) + ";");
   for (const t of ["supply", "demand", "needs_explanation"]) {
     const cols = new Set((db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
@@ -770,13 +800,14 @@ export class SearchStore {
     const overrides = Object.fromEntries(new PeriskopeStore(this.root).kindOverrides().map((o) => [o.messageId, o]));
     const supplyFile = readJsonl(join(this.root, "supply.jsonl"));
     const demandFile = readJsonl(join(this.root, "demand.jsonl"));
+    const guessFor = this.guessFinder(terms);
     // Upsert by messageId: a later line for the same message replaces an earlier one (demand after supply).
     const byId = new Map<string, Item>();
     let skipped = supplyFile.skipped + demandFile.skipped;
     for (const [side, rows] of [["supply", supplyFile.rows], ["demand", demandFile.rows]] as const) {
       for (const raw of rows) {
         const mid = str((raw as { messageId?: unknown }).messageId);
-        const it = toItem(raw, side, terms, mid ? overrides[mid] : undefined);
+        const it = toItem(raw, side, terms, mid ? overrides[mid] : undefined, guessFor);
         if (!it) skipped++;
         else byId.set(it.messageId, it);
       }
@@ -805,7 +836,7 @@ export class SearchStore {
         const values: (string | number | null)[] = [
           r.id, r.side, r.senderPhone, r.senderName, r.firm, r.category, r.chatId, r.firstSentAt, r.lastSentAt, r.timesSeen,
           JSON.stringify(r.groups), JSON.stringify(r.messageIds), r.area, r.development, r.price, r.currency, r.beds, r.bedsMax, r.baths,
-          r.type, r.listingType, r.intent, r.propertyClass, r.notes, r.originalText,
+          r.type, r.listingType, r.intent, r.propertyClass, r.notes, r.originalText, r.matchArea ?? null,
         ];
         const cols: string[] = [...RECORD_COLS, "explanation", "explained_at", "status", "priority"];
         values.push(note?.explanation ?? null, note?.explainedAt ?? null, r.status, r.priority);
@@ -951,6 +982,95 @@ export class SearchStore {
     return hits.length;
   }
 
+  /**
+   * The place-guess lookup a rebuild uses: for a post's text, the canonical place of its pending guess (or of a new guess, which is
+   * stored as pending now). A snippet the desk was told is wrong, or is not a place, is never guessed again.
+   */
+  private guessFinder(terms: readonly KnownTerm[]): (text: string) => string | null {
+    const pending = new Map(this.pendingGuessRows().map((g) => [g.key, g]));
+    const closed = new Set(this.db.prepare("SELECT snippet_key FROM place_guesses WHERE status IN ('rejected', 'promoted')").all().map((r) => String(r.snippet_key)));
+    const notPlaces = new Set(this.db.prepare("SELECT skip_key FROM question_skips WHERE kind = 'place'").all().map((r) => String(r.skip_key)));
+    const candidates: PlaceCandidate[] = placeCandidates(terms, this.taughtAreas());
+    const now = new Date().toISOString();
+    // Many posts name the same place: each snippet is matched once per rebuild.
+    const matched = new Map<string, PlaceGuess | null>();
+    return (text: string) => {
+      for (const snippet of placeSnippets(text)) {
+        const key = placeKey(snippet);
+        const hit = pending.get(key);
+        if (hit) return hit.canonical;
+        if (closed.has(key) || notPlaces.has(key)) continue;
+        if (!matched.has(key)) matched.set(key, closestPlace(snippet, candidates));
+        const g = matched.get(key);
+        if (!g) continue;
+        this.db
+          .prepare("INSERT OR IGNORE INTO place_guesses (snippet_key, snippet, canonical, area, development, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)")
+          .run(key, snippet, g.canonical, g.area, g.development, now);
+        pending.set(key, { key, snippet, canonical: g.canonical, area: g.area, development: g.development, status: "pending" });
+        return g.canonical;
+      }
+      return null;
+    };
+  }
+
+  /** Every guess row, with its status. The Teach page lists the pending ones. */
+  pendingGuessRows(): { key: string; snippet: string; canonical: string; area: string | null; development: string | null; status: "pending" }[] {
+    return this.db
+      .prepare("SELECT snippet_key, snippet, canonical, area, development FROM place_guesses WHERE status = 'pending' ORDER BY snippet")
+      .all()
+      .map((r) => ({ key: String(r.snippet_key), snippet: String(r.snippet), canonical: String(r.canonical), area: str(r.area), development: str(r.development), status: "pending" as const }));
+  }
+
+  /** The guess row for a place key, if there is one (any status). */
+  guessRow(key: string): { status: "pending" | "rejected" | "promoted"; snippet: string; canonical: string; area: string | null; development: string | null } | null {
+    const r = this.db.prepare("SELECT snippet, canonical, area, development, status FROM place_guesses WHERE snippet_key = ?").get(key);
+    return r ? { status: String(r.status) as "pending" | "rejected" | "promoted", snippet: String(r.snippet), canonical: String(r.canonical), area: str(r.area), development: str(r.development) } : null;
+  }
+
+  /**
+   * Settles a guess: promoted (a taught alias now says it) or rejected (the desk's guess was wrong, so it is not used again). A guess
+   * the desk had not stored yet (a close match asked as a question) is stored here as settled, so the next rebuild does not offer it.
+   */
+  settleGuess(key: string, snippet: string, guess: PlaceGuess, status: "rejected" | "promoted", by: string, at = new Date().toISOString()): void {
+    this.db
+      .prepare(
+        `INSERT INTO place_guesses (snippet_key, snippet, canonical, area, development, status, created_at, decided_at, decided_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(snippet_key) DO UPDATE SET status = excluded.status, decided_at = excluded.decided_at, decided_by = excluded.decided_by`,
+      )
+      .run(key, snippet, guess.canonical, guess.area, guess.development, status, at, at, by);
+  }
+
+  /** The place keys whose guess the desk was told is wrong. */
+  rejectedGuessKeys(): string[] {
+    return this.db.prepare("SELECT snippet_key FROM place_guesses WHERE status = 'rejected'").all().map((r) => String(r.snippet_key));
+  }
+
+  /** Every skipped question as "kind:key" (place:<place key>, budget:<record id>, and so on), for the question helper. */
+  questionSkipSet(): Set<string> {
+    return new Set(this.db.prepare("SELECT kind, skip_key FROM question_skips").all().map((r) => `${String(r.kind)}:${String(r.skip_key)}`));
+  }
+
+  /** Records that a question is not wanted for this key, so it is not asked again: "not a place", or a budget or type left alone. */
+  skipQuestion(kind: string, key: string, by: string, at = new Date().toISOString()): void {
+    this.db.prepare("INSERT INTO question_skips (kind, skip_key, skipped_by, skipped_at) VALUES (?, ?, ?, ?) ON CONFLICT(kind, skip_key) DO UPDATE SET skipped_by = excluded.skipped_by, skipped_at = excluded.skipped_at").run(kind, key, by, at);
+  }
+
+  /** Every place-name key the desk already reads: the gazetteer, the taught places and aliases, and the knowledge terms. */
+  knownPlaceKeys(): Set<string> {
+    return new Set(placeCandidates(this.knownTerms(), this.taughtAreas()).map((c) => c.key));
+  }
+
+  /** The matcher's candidate places (see placeCandidates), for a fuzzy guess. */
+  placeCandidates(): PlaceCandidate[] {
+    return placeCandidates(this.knownTerms(), this.taughtAreas());
+  }
+
+  /** One queue item by id, or null (it may have moved out of the queue). Text is returned: owner-gated callers only. */
+  queueRow(id: string): SearchRow | null {
+    const r = this.db.prepare("SELECT * FROM needs_explanation WHERE id = ?").get(id);
+    return r ? toSearchRow(r, "vague") : null;
+  }
+
   /** The needs-explanation queue, newest first, each with Bops's best guess at what the post means. */
   openQueue(limit = 200, offset = 0): { total: number; rows: (SearchRow & { guess: string })[] } {
     const terms = this.knownTerms();
@@ -1067,7 +1187,7 @@ export class SearchStore {
     };
     const q = ftsQuery(input.q);
     if (q) add(`id IN (SELECT record_id FROM search_text WHERE search_text MATCH ? AND tab = ?)`, q, kind);
-    if (hasText(input.area)) add(`(area LIKE ? ESCAPE '\\' OR development LIKE ? ESCAPE '\\')`, likeOf(input.area!), likeOf(input.area!));
+    if (hasText(input.area)) add(`(area LIKE ? ESCAPE '\\' OR development LIKE ? ESCAPE '\\' OR match_area LIKE ? ESCAPE '\\')`, likeOf(input.area!), likeOf(input.area!), likeOf(input.area!));
     if (hasText(input.development)) add(`(development LIKE ? ESCAPE '\\' OR area LIKE ? ESCAPE '\\')`, likeOf(input.development!), likeOf(input.development!));
     // Price filters are TT$: a US$ record is found by its TTD equivalent (fx.ts), and shows its own price.
     const ttdPrice = "(CASE WHEN UPPER(currency) = 'USD' THEN price * ? ELSE price END)";
@@ -1156,6 +1276,7 @@ function toSearchRow(r: Record<string, unknown>, tab: Tab): SearchRow {
     messageIds: JSON.parse(String(r.message_ids)) as string[],
     area: s(r.area),
     development: s(r.development),
+    matchArea: s(r.match_area),
     price: n(r.price),
     currency: s(r.currency),
     beds: n(r.beds),

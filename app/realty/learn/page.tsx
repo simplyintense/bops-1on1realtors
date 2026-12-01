@@ -9,10 +9,13 @@ import { FLAG_REASON_LABELS, FLAG_SOURCE_LABELS } from "@/realty/flow/flag-match
 import { REASON_LABEL, scrubPhones } from "@/realty/flow/match-status.ts";
 import { pendingReasonReviews } from "@/realty/node/reason-review.ts";
 import { ReasonReviewActions } from "./reason-review-actions";
-import { queueLine } from "@/realty/flow/learn-view.ts";
+import { highlightParts, queueLine } from "@/realty/flow/learn-view.ts";
+import { placeQuestionText, type TeachQuestionKind } from "@/realty/flow/teach-questions.ts";
+import { guessForName, questionsOfQueueItem, unknownPlacesOf } from "@/realty/node/learn-actions.ts";
 import { AREAS } from "@/realty/extract.ts";
 import { viewer } from "../viewer";
 import { QuestionForm } from "./question-form";
+import { AnswerQuestion, type AnswerField } from "./answer-question";
 import { TeachForm } from "./teach-form";
 import { TeachPlaceForm } from "./teach-place-form";
 import { PastAnswers, type PastRow } from "./past-answers";
@@ -21,6 +24,9 @@ import { PAGE_SIZE, pageWindow, resolvePage, type QueryParams } from "@/realty/f
 import { PaginationBar } from "../pagination-bar";
 
 export const dynamic = "force-dynamic";
+
+/** The detail boxes each question shows: a place takes an area or development, a budget a price, a type word a type. */
+const FIELDS: Record<TeachQuestionKind, AnswerField[]> = { place: ["area", "development"], budget: ["price"], shortlet: [], type: ["type"], sale_rent: [], not_listing: [] };
 export const metadata: Metadata = { title: "Teach · 1on1 Realtors staff", robots: { index: false, follow: false } };
 
 /**
@@ -34,17 +40,20 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
   const { teacher, owner } = await viewer();
   const raw = await searchParams;
   const root = periskopeRoot();
-  const { queue, queueWindow, past, pastWindow, flags, areas } = withSearchStore(root, (store) => {
+  const { queue, queueWindow, past, pastWindow, flags, areas, unknown, guesses } = withSearchStore(root, (store) => {
     const q = resolvePage(raw.page, PAGE_SIZE, (offset, limit) => store.openQueue(limit, offset));
     const pastWindow = pageWindow({ page: raw.pastPage, pageSize: PAGE_SIZE, total: store.taughtCount() });
     const taught = store.taughtAreas();
+    const places = unknownPlacesOf(root, store).slice(0, 50).map((u) => ({ ...u, guess: guessForName(store, u.name) }));
     return {
-      queue: q.rows,
+      queue: q.rows.map((r) => ({ ...r, questions: questionsOfQueueItem(store, r) })),
       queueWindow: q.window,
       past: store.taught(pastWindow.pageSize, pastWindow.offset),
       pastWindow,
       flags: store.openFlags(50),
       areas: [...new Set([...AREAS, ...taught.places.map((p) => p.name)])].sort((a, b) => a.localeCompare(b)),
+      unknown: places,
+      guesses: store.pendingGuessRows().slice(0, 50),
     };
   });
   const questions = listOpenQuestions(root);
@@ -107,23 +116,98 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
       <h2 className="mt-12 text-xl font-semibold" data-tour="learn-queue">Open ({queueWindow.total})</h2>
       {queue.length === 0 ? <p className="rt-muted mt-3">Nothing waiting. No posts need an explanation.</p> : null}
       <ol className="mt-4 grid gap-4">
-        {queue.map((r) => (
-          <li key={r.id} className="rt-card grid gap-2 p-4">
-            <p className="rt-muted text-xs">{queueLine(r)}</p>
-            <p className="whitespace-pre-wrap text-sm">{r.originalText ?? ""}</p>
-            <p className="text-sm">
-              <span className="rt-muted">Best guess:</span> {r.guess}
-            </p>
-            {r.explanation ? (
-              <p className="rt-muted text-xs">
-                Answered {r.explainedAt ? dateAst(r.explainedAt) : ""}: {r.explanation}
+        {queue.map((r) => {
+          const first = r.questions[0];
+          const text = scrubPhones(r.originalText ?? "");
+          return (
+            <li key={r.id} className="rt-card grid gap-3 p-4">
+              <p className="rt-muted text-xs">{queueLine(r)}</p>
+              <p className="whitespace-pre-wrap text-sm">
+                {highlightParts(text, first?.snippet ?? null).map((part, i) =>
+                  part.hit ? (
+                    <mark key={i} className="rounded bg-yellow-100 px-0.5 text-inherit dark:bg-yellow-900/40">
+                      {part.text}
+                    </mark>
+                  ) : (
+                    <span key={i}>{part.text}</span>
+                  ),
+                )}
               </p>
-            ) : null}
-            {teacher ? <TeachForm id={r.id} areas={areas} /> : null}
-          </li>
-        ))}
+              <p className="rt-muted text-xs">
+                Our guess, not checked: {r.guess}
+              </p>
+              {first ? (
+                teacher ? (
+                  <AnswerQuestion
+                    target={{ target: "queue", id: r.id, question: first.kind }}
+                    question={first.question}
+                    fields={FIELDS[first.kind]}
+                    areas={areas}
+                    areaHint={first.kind === "place" && !first.guess ? "Saying yes needs an area or market." : undefined}
+                  />
+                ) : (
+                  <p className="text-sm">{first.question}</p>
+                )
+              ) : null}
+              {r.explanation ? (
+                <p className="rt-muted text-xs">
+                  Answered {r.explainedAt ? dateAst(r.explainedAt) : ""}: {r.explanation}
+                </p>
+              ) : null}
+              {teacher ? (
+                <details className="text-sm">
+                  <summary className="rt-muted cursor-pointer text-xs">More detail</summary>
+                  <div className="mt-3">
+                    <TeachForm id={r.id} areas={areas} />
+                  </div>
+                </details>
+              ) : null}
+            </li>
+          );
+        })}
       </ol>
       <PaginationBar path="/realty/learn" raw={raw} window={queueWindow} />
+
+      <h2 className="mt-12 text-xl font-semibold">Unknown places</h2>
+      <p className="rt-muted mt-2 text-sm">
+        Place names the desk has seen more than once, and its guesses at a close spelling. A guess is used for matching until a teacher says
+        yes or no. Yes teaches the place; No with an area corrects it; No on its own drops the guess.
+      </p>
+      {guesses.length === 0 && unknown.length === 0 ? <p className="rt-muted mt-3">Nothing to check.</p> : null}
+      <ol className="mt-4 grid gap-3">
+        {guesses.map((g) => {
+          const guess = { canonical: g.canonical, area: g.area, development: g.development };
+          const question = placeQuestionText(g.snippet, guess);
+          return (
+            <li key={g.key} className="rt-card grid gap-2 p-4 text-sm">
+              {teacher ? (
+                <AnswerQuestion target={{ target: "place", name: g.snippet }} question={question} fields={["area", "development"]} areas={areas} />
+              ) : (
+                <p>{question}</p>
+              )}
+            </li>
+          );
+        })}
+        {unknown.map((u) => {
+          const question = placeQuestionText(u.name, u.guess);
+          return (
+            <li key={u.key} className="rt-card grid gap-2 p-4 text-sm">
+              {teacher ? (
+                <AnswerQuestion
+                  target={{ target: "place", name: u.name }}
+                  question={question}
+                  fields={["area", "development"]}
+                  areas={areas}
+                  areaHint={u.guess ? undefined : "Saying yes needs an area or market."}
+                />
+              ) : (
+                <p>{question}</p>
+              )}
+              <p className="rt-muted text-xs">Seen {u.count} times · last {dateAst(u.lastSeenAt)}</p>
+            </li>
+          );
+        })}
+      </ol>
 
       <h2 className="mt-12 text-xl font-semibold">Flagged from CRM</h2>
       <p className="rt-muted mt-2 text-sm">Matches the CRM showed a client that were wrong. Read only here: nothing changes matching.</p>

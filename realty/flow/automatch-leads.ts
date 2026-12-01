@@ -72,6 +72,8 @@ export type LeadInput = {
     agentName: string | null;
     /** The listing's area, beds, type word and street, when the CRM has them (shortListingTitle reads them). */
     area?: string | null;
+    /** The area is the desk's guess, not the post's words (see Listing.areaGuess): it is not said to anyone. */
+    areaGuess?: boolean;
     beds?: number | null;
     type?: string | null;
     address?: string | null;
