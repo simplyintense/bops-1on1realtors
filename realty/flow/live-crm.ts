@@ -3,6 +3,7 @@ import type { Currency, Inquiry, ListingType } from "./engine.ts";
 import type { CrmSource, FlowAgent, Listing } from "./source.ts";
 import { channelFromSource, propertyKindFromCrm } from "./taxonomy.ts";
 import { runtimeEnv } from "./env.ts";
+import { listingIsFurnishingFlexible } from "./furnishing.ts";
 
 /**
  * The lead flow's CrmSource over the live 1on1 CRM, read-only. Every request goes through Crm.read /
@@ -275,6 +276,7 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
     lotSize: measure(r.lot_size),
     amenities: amenities.length ? amenities : null,
     furnishing: str(r.furnished_status),
+    furnishingFlexible: listingIsFurnishingFlexible({ furnishing: str(r.furnished_status), amenities: amenities.length ? amenities : null }),
     viewingArrangements: null,
     photoCount,
   };

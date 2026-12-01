@@ -32,6 +32,8 @@ export type LeadInput = {
   reason: string;
   /** The listing's key (match-status.ts listingKey, the same rule as a live match's ours). */
   listingKey: string;
+  /** The WhatsApp sender is a 1on1 agent: shown on the page, not emailed as an alert. */
+  ourAgent?: boolean;
   ask: {
     /** The ask's request id (requestIdOf of its first message), or null when it has none (no card then). */
     postId: string | null;

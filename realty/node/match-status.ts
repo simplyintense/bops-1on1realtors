@@ -1,5 +1,6 @@
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import { listingKey, parseStatusPost, type FeedbackContext } from "../flow/match-status.ts";
+import { demandContextFromAsk } from "./automatch-alert-reply.ts";
 import { requestLineOf } from "../flow/reason-review.ts";
 import { exclusive, staffAccess, staffEmail, type Reply } from "./periskope-intake.ts";
 import { addPendingReasonReview } from "./reason-review.ts";
@@ -69,8 +70,24 @@ export async function setMatchFollowUp(request: Request, o: FollowOptions = {}):
     // Best effort: the outcome saves even if the lead can't be read (it's only what the learning rules need).
     lead = await leadAccess(post.requestId, post.listingKey, { ...o, env, root, email: by, now: o.now?.() }).catch(() => null);
   }
-  const context: FeedbackContext | null =
-    withReason && lead ? { title: lead.row.listing.title, askArea: lead.row.ask.area || null, listingArea: lead.row.listing.area, fingerprint: lead.row.listing.fingerprint } : null;
+  const context: FeedbackContext | null = lead
+    ? demandContextFromAsk(
+        {
+          area: lead.row.ask.area,
+          beds: lead.row.ask.beds,
+          bedsMax: lead.row.ask.bedsMax,
+          type: lead.row.ask.type,
+          listingType: lead.row.ask.listingType,
+          budget: lead.row.ask.budget,
+          currency: lead.row.ask.currency,
+          senderPhone: lead.row.ask.senderPhone,
+          originalText: lead.row.ask.originalText,
+        },
+        { title: lead.row.listing.title, area: lead.row.listing.area, fingerprint: lead.row.listing.fingerprint },
+      )
+    : withReason
+      ? null
+      : null;
   return exclusive((): Reply => {
     const { changed } = new PeriskopeStore(root).setMatchStatus({ ...post, by, at, context });
     if (changed && post.status === "not-a-fit" && post.reason) {

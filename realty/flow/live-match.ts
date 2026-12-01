@@ -7,7 +7,7 @@ import { moneyLabel } from "./market-search.ts";
 import { nearbyDriveLabel, taughtVerdict, type TaughtVerdict } from "./taught-areas.ts";
 import { listingTypeOf, type Facts } from "./periskope.ts";
 import { parseMatch, type MatchItem } from "./recommendations.ts";
-import { followUpsOf, isHidden, listingKey, type FollowUp, type StatusRow } from "./match-status.ts";
+import { followUpsOf, isHidden, listingKey, unavailableListingKeys, type FollowUp, type StatusRow } from "./match-status.ts";
 import type { Listing } from "./source.ts";
 import { jsonHits, readOnlyCall, timedOut } from "./requests.ts";
 
@@ -96,7 +96,12 @@ export function liveCards(rows: readonly LiveEntry[], limit = 10, o: CardOptions
     .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt))
     .flatMap((r) => {
       const follow = followUpsOf(o.statuses ?? [], r.requestId);
-      const keep = (m: MatchItem) => !(o.hideMarked && isHidden(follow[listingKey(m)]));
+      const unavailable = unavailableListingKeys(o.statuses ?? []);
+      const keep = (m: MatchItem) => {
+        const key = listingKey(m);
+        if (unavailable.has(key)) return false;
+        return !(o.hideMarked && isHidden(follow[key]));
+      };
       const matches = r.matches.filter(keep);
       const ours = (r.ours ?? []).filter(keep);
       // A request whose matches are all marked goes too; one that never had a match stays ("nothing fits").
@@ -113,7 +118,17 @@ export const OUR_AGENCY = "1on1 Realtors";
 export const PRICE_BAND = 0.2;
 
 type Category = "land" | "commercial" | "residential";
-export const categoryOfRequest = (t: string | null): Category | null => (t === "land" || t === "commercial" ? t : t ? "residential" : null);
+/**
+ * Land or commercial when named; any other named type is residential. A typeless ask that still
+ * names bedrooms is treated as residential (it will not match a commercial listing). A typeless
+ * ask with no bedroom count stays unknown and is not kind-checked.
+ */
+export const categoryOfRequest = (t: string | null, beds?: number | null): Category | null => {
+  if (t === "land" || t === "commercial") return t;
+  if (t) return "residential";
+  if (beds != null && beds > 0) return "residential";
+  return null;
+};
 /**
  * The CRM files some land and storage under "Residential", so a title that says land, a lot, storage, a warehouse or an
  * office decides when the CRM's kind says residential.
@@ -193,7 +208,7 @@ export function bedsFit(r: Pick<LiveRequest, "beds" | "bedsMax">, beds: number):
  */
 export function fitsOurListing(r: LiveRequest, l: Listing): boolean {
   const type = r.intent === "rent" ? "rent" : "sale";
-  const cat = categoryOfRequest(r.propertyType);
+  const cat = categoryOfRequest(r.propertyType, r.beds);
   // A least with no most is an unknown budget: no price check. A single figure is both (its band runs 20% either side of it).
   const top = r.priceMax;
   const bottom = top === null ? null : (r.priceMin ?? top);

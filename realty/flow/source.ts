@@ -36,6 +36,8 @@ export type Listing = {
   /** Utilities, parking, amenities. */
   amenities?: string[] | string | null;
   furnishing?: string | null;
+  /** True when the owner is willing to furnish or unfurnish (a rental flag, idea 5). */
+  furnishingFlexible?: boolean;
   /** No CRM column for this: it stays flagged until someone fills it in. */
   viewingArrangements?: string | null;
   photoCount?: number;

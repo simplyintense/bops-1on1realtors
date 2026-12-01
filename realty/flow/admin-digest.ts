@@ -1,4 +1,5 @@
 import { bandOf } from "./automatch.ts";
+import { demandIdentityOf, isSuppressedSimilarAsk, sameDemandIdentity } from "./demand-identity.ts";
 import { askLine, leadCardId, leadMessage, listingPriceText, waUrlFor, type LeadInput } from "./automatch-leads.ts";
 import { dateAst } from "./ast-time.ts";
 import { isUsd } from "./fx.ts";
@@ -18,9 +19,12 @@ import type { Env } from "./env.ts";
  * the Desk (…/realty/desk#lead-…) where the outcome and reason are recorded.
  *
  * Excluded: anything below 75 or with no request id; any match that already has an outcome (any status row for its request and
- * listing); anything hidden by the agents' feedback (already gone from the rows: learnFromFeedback runs in automatchRun). One row per
- * request and listing: the best score stands. Nothing here reads the clock or the environment: the rows, the statuses and the
- * environment (for the base URL and the send switch) all come in as arguments.
+ * listing); a later similar request on a listing already Contacted / Already in touch / Closed (or certain Not-a-fit reasons);
+ * a match where the person asking is a 1on1 agent (those stay on the Automatch page, tagged, and are not emailed); anything hidden
+ * by the agents' feedback (already gone from the rows: learnFromFeedback and applyFurtherFeedback run in automatchRun). One row per
+ * request and listing, and one row per same WhatsApp demand (same sender or near-identical text) on a listing: the best score stands.
+ * Nothing here reads the clock or the environment: the rows, the statuses and the environment (for the base URL and the send switch)
+ * all come in as arguments.
  *
  * Portable: no node:*, no next, no bare process.
  */
@@ -95,21 +99,92 @@ export function parseDigestArgs(argv: readonly string[]): { send: boolean; out: 
   return { send: argv.includes("--send"), out: value("out"), txt: value("txt") };
 }
 
+function identityOfLead(r: LeadInput) {
+  return demandIdentityOf(
+    {
+      area: r.ask.area,
+      development: null,
+      beds: r.ask.beds,
+      bedsMax: r.ask.bedsMax ?? null,
+      price: r.ask.budget,
+      currency: r.ask.currency,
+      type: r.ask.type,
+      listingType: r.ask.listingType,
+    },
+    { sender: r.ask.senderPhone, text: r.ask.originalText, at: r.ask.postedAt ?? r.ask.lastSeenAt },
+  );
+}
+
+function leadAskOfRequest(rows: readonly LeadInput[], statuses: readonly StatusRow[]): (requestId: string) => ReturnType<typeof identityOfLead> | null {
+  const fromRows = new Map<string, LeadInput>();
+  for (const r of rows) {
+    if (r.ask.postId && !fromRows.has(r.ask.postId)) fromRows.set(r.ask.postId, r);
+  }
+  return (requestId: string) => {
+    const row = fromRows.get(requestId);
+    if (row) return identityOfLead(row);
+    const st = statuses.find((s) => s.requestId === requestId && s.context?.askArea);
+    if (!st?.context) return null;
+    const c = st.context;
+    return demandIdentityOf(
+      {
+        area: c.askArea,
+        development: null,
+        beds: c.askBeds ?? null,
+        bedsMax: c.askBedsMax ?? null,
+        price: c.askBudget ?? null,
+        currency: c.askCurrency ?? null,
+        type: c.askType ?? null,
+        listingType: c.askListingType ?? null,
+      },
+      { sender: c.askSender ?? null, text: c.askText ?? null },
+    );
+  };
+}
+
 /**
- * The strong rows that go in the digest: one per request and listing (the best score stands), score 75 and above, with a request
- * id, and no outcome yet. Best first.
+ * The strong rows that go in the digest (and in agent alerts): one per request and listing (the best score stands),
+ * score 75 and above, with a request id, no outcome yet, not a suppressed similar later request, and not a 1on1
+ * agent asking another 1on1 listing. Same-demand reposts on one listing fold to the best row. Best first.
  */
 export function digestRows(rows: readonly LeadInput[], statuses: readonly StatusRow[]): LeadInput[] {
   const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
-  const best = new Map<string, LeadInput>();
+  const askOfRequest = leadAskOfRequest(rows, statuses);
+  const bestExact = new Map<string, LeadInput>();
+  for (const r of rows) {
+    if (bandOf(r.score) !== "strong" || !r.ask.postId) continue;
+    if (r.ourAgent) continue;
+    const key = `${r.ask.postId}|${r.listingKey}`;
+    if (actioned.has(key)) continue;
+    if (isSuppressedSimilarAsk(r.listingKey, identityOfLead(r), statuses, askOfRequest)) continue;
+    const prev = bestExact.get(key);
+    if (!prev || r.score > prev.score) bestExact.set(key, r);
+  }
+  const candidates = [...bestExact.values()].sort((a, b) => b.score - a.score || Date.parse(postedOf(b)) - Date.parse(postedOf(a)));
+  const kept: LeadInput[] = [];
+  for (const r of candidates) {
+    const ident = identityOfLead(r);
+    const hit = kept.find((k) => k.listingKey === r.listingKey && sameDemandIdentity(identityOfLead(k), ident));
+    if (!hit) kept.push(r);
+  }
+  return kept;
+}
+
+/** Request/listing keys that folded under a kept digest row, so they can be recorded as suppressed rather than emailed later. */
+export function foldedAlertSiblings(rows: readonly LeadInput[], kept: readonly LeadInput[], statuses: readonly StatusRow[]): { requestId: string; listingKey: string }[] {
+  const keepKeys = new Set(kept.map((r) => `${r.ask.postId}|${r.listingKey}`));
+  const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
+  const out: { requestId: string; listingKey: string }[] = [];
   for (const r of rows) {
     if (bandOf(r.score) !== "strong" || !r.ask.postId) continue;
     const key = `${r.ask.postId}|${r.listingKey}`;
-    if (actioned.has(key)) continue;
-    const prev = best.get(key);
-    if (!prev || r.score > prev.score) best.set(key, r);
+    if (keepKeys.has(key) || actioned.has(key)) continue;
+    const ident = identityOfLead(r);
+    if (kept.some((k) => k.listingKey === r.listingKey && sameDemandIdentity(identityOfLead(k), ident))) {
+      out.push({ requestId: r.ask.postId, listingKey: r.listingKey });
+    }
   }
-  return [...best.values()].sort((a, b) => b.score - a.score || Date.parse(postedOf(b)) - Date.parse(postedOf(a)));
+  return out;
 }
 
 const postedOf = (r: LeadInput): string => r.ask.postedAt ?? r.ask.lastSeenAt;

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  FURNISHING_FLEXIBLE_TAG,
   FURNISHING_LABELS,
   FURNISHING_MISMATCH_PENALTY,
+  FURNISHING_MISMATCH_SCORE_CAP,
   furnishingLabel,
   furnishingMismatchPenalty,
+  listingIsFurnishingFlexible,
   parseFurnishing,
 } from "../flow/furnishing.ts";
 import { askOf, scorePair, type AutomatchAsk } from "../flow/automatch.ts";
@@ -133,7 +136,7 @@ const LISTING = (over: Partial<Listing> = {}): Listing => ({
 const score = (ask: Partial<AutomatchAsk>, listing: Partial<Listing>) =>
   scorePair(ASK(ask), LISTING(listing), { areaRelation: "same", now: NOW });
 
-test("scorePair: a rental furnished/unfurnished mismatch drops 15 below the same pair when both are furnished", () => {
+test("scorePair: a rental furnished/unfurnished mismatch drops 15 and is capped below a strong match", () => {
   const same = score({ furnishing: "fully furnished" }, { furnishing: "Fully furnished" });
   const mixed = score({ furnishing: "fully furnished" }, { furnishing: "Unfurnished" });
   const otherWay = score({ furnishing: "unfurnished" }, { furnishing: "FF" });
@@ -141,9 +144,10 @@ test("scorePair: a rental furnished/unfurnished mismatch drops 15 below the same
 
   assert.equal(same.score, 100);
   assert.equal(unfurnishedSame.score, 100, "unfurnished to unfurnished stays as today");
-  assert.equal(mixed.score, 85);
-  assert.equal(otherWay.score, 85);
-  assert.equal(same.score - mixed.score, 15);
+  assert.equal(mixed.score, 74);
+  assert.match(mixed.reason, /cannot reach a strong match/);
+  assert.equal(otherWay.score, 74);
+  assert.ok(same.score - mixed.score >= 15, "penalty plus cap");
   assert.match(mixed.reason, /FF ask vs UF listing/);
   assert.match(otherWay.reason, /UF ask vs FF listing/);
   assert.doesNotMatch(same.reason, /FF ask vs UF|UF ask vs FF/);
@@ -230,7 +234,7 @@ test("furnishingMismatchPenalty: FF and FFE score the same both ways; FFE vs UF 
   assert.equal(furnishingMismatchPenalty("rent", "FF or SF", "unfurnished").points, 0, "flexible is no penalty");
 });
 
-test("scorePair: FF and FFE score the same both ways; FFE vs UF drops 15", () => {
+test("scorePair: FF and FFE score the same both ways; FFE vs UF is capped below strong", () => {
   const ffFf = score({ furnishing: "FF" }, { furnishing: "fully furnished" });
   const ffFfe = score({ furnishing: "FF" }, { furnishing: "F/F/E" });
   const ffeFf = score({ furnishing: "fully furnished and equipped" }, { furnishing: "FF" });
@@ -239,6 +243,29 @@ test("scorePair: FF and FFE score the same both ways; FFE vs UF drops 15", () =>
   assert.equal(ffFfe.score, 100, "FFE listing vs FF ask");
   assert.equal(ffeFf.score, 100, "FFE ask vs FF listing");
   assert.doesNotMatch(ffeFf.reason, /FFE ask vs FF listing/);
-  assert.equal(ffeUf.score, 85);
+  assert.equal(ffeUf.score, 74);
+  assert.match(ffeUf.reason, /cannot reach a strong match/);
   assert.match(ffeUf.reason, /FFE ask vs UF listing/);
+});
+
+
+test("parseFurnishing: flexible, willing to furnish, and the features tag", () => {
+  assert.equal(parseFurnishing("flexible"), "flexible");
+  assert.equal(parseFurnishing("Flexibility"), "flexible");
+  assert.equal(parseFurnishing("unfurnished, willing to furnish at the right price"), "flexible");
+  assert.equal(parseFurnishing("UF but the owner is willing to furnish"), "flexible");
+  assert.equal(parseFurnishing("Furnishing flexible"), "flexible");
+  assert.equal(parseFurnishing("not willing to furnish, unfurnished"), "unfurnished");
+  assert.equal(listingIsFurnishingFlexible({ furnishing: "UF", furnishingFlexible: true }), true);
+  assert.equal(listingIsFurnishingFlexible({ furnishing: "UF", amenities: [FURNISHING_FLEXIBLE_TAG] }), true);
+  assert.equal(listingIsFurnishingFlexible({ furnishing: "unfurnished" }), false);
+});
+
+test("scorePair: a furnishing-flexible listing is not penalised or capped", () => {
+  const mismatch = score({ furnishing: "FF" }, { furnishing: "unfurnished" });
+  const flagged = score({ furnishing: "FF" }, { furnishing: "unfurnished", furnishingFlexible: true });
+  assert.equal(mismatch.score, FURNISHING_MISMATCH_SCORE_CAP);
+  assert.ok(flagged.score >= 75, `flexible listing should stay strong, got ${flagged.score}`);
+  assert.match(flagged.reason, /furnishing flexible/);
+  assert.doesNotMatch(flagged.reason, /cannot reach a strong match/);
 });

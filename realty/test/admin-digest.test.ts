@@ -104,7 +104,7 @@ test("no sign-off: the intro ends after the body paragraphs, and Gmail adds the 
 });
 
 test("grouped by the holding agent, with the unassigned listings under Office, last", () => {
-  const dana2 = ROW({ score: 80 }, { postId: "cccccccccccccccccccccccc" }, { title: "SECOND FLAT" });
+  const dana2 = ROW({ score: 80 }, { postId: "cccccccccccccccccccccccc", senderPhone: "+18685550200", senderName: "Other Buyer", originalText: "A different person looking for this listing as well, please share." }, { title: "SECOND FLAT" });
   const d = buildAdminDigest([ROW(), EVE_ROW(), OFFICE_ROW(), dana2], BASE_OPTS);
   assert.deepEqual(
     d.groups.map((g) => [g.agent, g.matches.length]),

@@ -267,19 +267,19 @@ test("rule 3: client-not-interested suppresses only that ask and listing; the li
   assert.ok(after.has(`${A1.rid}|${ourListingKey(L2)}`), "the same ask for another listing: still matches");
 });
 
-/* ---------------- Other reasons are kept and change nothing ---------------- */
+/* ---------------- "Other" is stored and, on its own, changes no matching ---------------- */
+/* Further effects of over-budget, wrong-type-or-size, already-with-another-agent, etc. live in
+ * applyFurtherFeedback (feedback-effects.ts) and are tested there. learnFromFeedback still ignores them. */
 
-test("the other reasons are stored and change no matching: the pairs are the same as with no feedback", async () => {
+test("the reason 'other' is stored and changes no matching: the pairs are the same as with no feedback", async () => {
   const root = storeRoot();
   const seam = fakeSeam([L1, L2, L3]);
   const before = await keysOf(seam, root);
   const scoreBefore = await scoreOf(seam, root, A1, L3);
-  for (const reason of ["over-budget", "wrong-type-or-size", "client-unreachable", "already-with-another-agent", "other"] as const) {
-    await post(outcome(A1, L3, "not-a-fit", reason, "Invented note"), DANA, root, seam);
-  }
+  await post(outcome(A1, L3, "not-a-fit", "other", "Invented note"), DANA, root, seam);
   assert.deepEqual(await keysOf(seam, root), before);
   assert.equal(await scoreOf(seam, root, A1, L3), scoreBefore);
-  assert.equal(new PeriskopeStore(root).matchStatuses().length, 1, "only the last reason is held for the pair");
+  assert.equal(new PeriskopeStore(root).matchStatuses().length, 1);
 });
 
 /* ---------------- The pure rule functions ---------------- */

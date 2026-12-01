@@ -17,6 +17,38 @@ export type FurnishKind = "furnished" | "ffe" | "unfurnished" | "semi" | "flexib
 /** Points taken off a rental score when one side is furnished/FFE and the other is unfurnished. */
 export const FURNISHING_MISMATCH_PENALTY = 15;
 
+/** A hard FF/FFE vs UF mismatch cannot reach a strong match (75). Cap is STRONG - 1. */
+export const FURNISHING_MISMATCH_SCORE_CAP = 74;
+
+/** Phrase stored in listing features when the owner is willing to furnish or unfurnish. */
+export const FURNISHING_FLEXIBLE_TAG = "Furnishing flexible";
+
+const FLEXIBLE_STATUS = /^\s*flexib(?:le|ility)\s*$/i;
+const FURNISHING_FLEXIBLE_PHRASE =
+  /\bfurnishing[- ]flexib(?:le|ility)\b|\bflexib(?:le|ility)\b[^\n.]{0,40}\bfurnish|\bfurnish[^\n.]{0,40}\bflexib(?:le|ility)\b/i;
+const WILLING_FURNISH =
+  /\bwilling to (?:un-?furnish(?:ed)?|furnish(?:ed)?)\b|\b(?:can|could) (?:be )?(?:un-?furnished|furnished)\b/i;
+
+function hasFlexibleIntent(text: string): boolean {
+  if (!text) return false;
+  if (FLEXIBLE_STATUS.test(text) || FURNISHING_FLEXIBLE_PHRASE.test(text)) return true;
+  const stripped = text.replace(/\bnot\s+willing\b/gi, " ");
+  return WILLING_FURNISH.test(stripped);
+}
+
+/** True when the listing is marked willing to furnish or unfurnish (flag, status, or features). */
+export function listingIsFurnishingFlexible(l: {
+  furnishingFlexible?: boolean;
+  furnishing?: string | null;
+  amenities?: string[] | string | null;
+}): boolean {
+  if (l.furnishingFlexible) return true;
+  if (hasFlexibleIntent(l.furnishing ?? "")) return true;
+  const am = Array.isArray(l.amenities) ? l.amenities.join("\n") : (l.amenities ?? "");
+  return hasFlexibleIntent(am) || new RegExp(`\\b${FURNISHING_FLEXIBLE_TAG.replace(/ /g, "[- ]")}\\b`, "i").test(am);
+}
+
+
 /** Desk labels for the four categories, plus Flexible and Unknown. */
 export const FURNISHING_LABELS: Record<FurnishKind, string> = {
   furnished: "FF · Fully furnished",
@@ -72,6 +104,7 @@ function hasFfe(text: string): boolean {
 export function parseFurnishing(raw: string | null | undefined): FurnishKind {
   const text = withoutSquareFeet((raw ?? "").trim());
   if (!text) return "unknown";
+  if (hasFlexibleIntent(text)) return "flexible";
 
   const unfurnished = UNFURNISHED.test(text) || UNFURNISHED_ABBR.test(text);
   const semi = SEMI.test(text) || SEMI_SLASH.test(text) || SEMI_SF.test(text);
