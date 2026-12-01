@@ -1,5 +1,5 @@
 import { automatchAlertRoute, automatchAlertTestSendRoute } from "@/realty/node/automatch-alert.ts";
-import { ownerAccess } from "@/realty/node/periskope-intake.ts";
+import { deskAdminAccess } from "@/realty/node/periskope-intake.ts";
 import { runtimeEnv } from "@/realty/flow/env.ts";
 
 export const dynamic = "force-dynamic";
@@ -12,13 +12,13 @@ export const dynamic = "force-dynamic";
  *   POST → 200 { ok, id } · 502/503 { ok: false, error } · same auth as GET
  */
 export async function GET(request: Request) {
-  const denied = await ownerAccess(request, runtimeEnv());
+  const denied = await deskAdminAccess(request, runtimeEnv());
   if (denied) return Response.json(denied.body, { status: denied.status });
   return automatchAlertRoute(request);
 }
 
 export async function POST(request: Request) {
-  const denied = await ownerAccess(request, runtimeEnv());
+  const denied = await deskAdminAccess(request, runtimeEnv());
   if (denied) return Response.json(denied.body, { status: denied.status });
   return automatchAlertTestSendRoute();
 }

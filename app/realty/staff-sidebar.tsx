@@ -110,7 +110,7 @@ const SUB_LINK = "flex items-center gap-3 px-3 py-2 rounded-lg transition-colors
 const GROUP_TRIGGER_CURRENT = "flex items-center gap-3 px-3 py-2 rounded-lg transition-colors text-sm font-medium w-full bg-muted text-foreground hover:bg-muted hover:text-foreground";
 const LOGOUT_LINK = "flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-destructive hover:bg-destructive/10 transition-colors w-full";
 
-export function StaffSidebar({ role, owner }: { role: CrmRole; owner: boolean }) {
+export function StaffSidebar({ role, owner, teacher = false }: { role: CrmRole; owner: boolean; teacher?: boolean }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
@@ -166,7 +166,7 @@ export function StaffSidebar({ role, owner }: { role: CrmRole; owner: boolean })
             </button>
             {deskOpen ? (
               <div className="space-y-1 pl-4">
-                {visibleDeskLinks(owner).map((link) => {
+                {visibleDeskLinks(owner || teacher).map((link) => {
                   const current = isCurrentPage(link.href, pathname);
                   const LinkIcon = ICONS[link.icon];
                   return (

@@ -30,10 +30,10 @@ export default async function MarketSearchPage({ searchParams }: { searchParams:
   }
   const ran = params.size > 0;
   const c = criteriaFromParams(params);
-  const { owner } = await viewer();
+  const { deskAdmin } = await viewer();
   const [result, strip] = await Promise.all([
     ran ? staffMarketSearch(c) : Promise.resolve(null),
-    owner ? staffMarketStrip() : Promise.resolve(null),
+    deskAdmin ? staffMarketStrip() : Promise.resolve(null),
   ]);
 
   return (

@@ -123,20 +123,19 @@ test("Not a lead saves the chosen reason and queues a pending review; the reques
   assert.doesNotMatch(JSON.stringify(row), /Client looking|5550101|\+1868/);
 });
 
-test("approve and dismiss are owner-only and CSRF-covered; a non-owner gets 403 and the row stays pending", async () => {
+test("approve and dismiss are desk-admin and CSRF-covered; an agent gets 403 and a teacher may approve", async () => {
   const { root, id, key } = seeded();
   await postStatus({ requestId: id, listingKey: key, status: "not-a-fit", reason: "over-budget" }, AGENT, root);
   const pending = pendingReasonReviews(root)[0];
   assert.equal((await review({ id: pending.id, action: "approve" }, AGENT, root)).status, 403);
-  assert.equal((await review({ id: pending.id, action: "dismiss" }, TEACHER, root)).status, 403);
   assert.equal((await review({ id: pending.id, action: "approve" }, null, root)).status, 401);
   assert.equal(pendingReasonReviews(root)[0].status, "pending");
-  const approved = await review({ id: pending.id, action: "approve" }, OWNER, root);
+  const approved = await review({ id: pending.id, action: "approve" }, TEACHER, root);
   assert.deepEqual(approved.body, { id: pending.id, status: "approved", changed: true });
   assert.equal(pendingReasonReviews(root).length, 0);
   const kept = readReasonReviews(root)[0];
   assert.equal(kept.status, "approved");
-  assert.equal(kept.reviewedBy, OWNER);
+  assert.equal(kept.reviewedBy, TEACHER);
   assert.equal((await review({ id: pending.id, action: "approve" }, OWNER, root)).body.changed, false);
   assert.equal((await review({ id: pending.id, action: "dismiss" }, OWNER, root)).status, 409);
   assert.equal(readReasonReviews(root)[0].status, "approved", "a later dismiss does not undo an approval");
@@ -144,7 +143,7 @@ test("approve and dismiss are owner-only and CSRF-covered; a non-owner gets 403 
   const path = "/api/realty/learn/reason-review";
   assert.equal(GATE_OPEN_PATHS.has(path), false, "not an open path, so the proxy's same-site write check applies");
   assert.equal(agentMayReach(path, "POST"), false);
-  assert.equal(agentMayReach(path, "POST", { teacher: true }), false);
+  assert.equal(agentMayReach(path, "POST", { teacher: true }), true);
   assert.equal(sameSiteWrite({ method: "POST", origin: "https://evil.example", secFetchSite: null, ours: (h) => h === "bops.example" }), false);
   assert.equal(sameSiteWrite({ method: "POST", origin: "https://bops.example", secFetchSite: null, ours: (h) => h === "bops.example" }), true);
   const proxy = readFileSync(new URL("../../proxy.ts", import.meta.url), "utf8");
@@ -184,7 +183,7 @@ test("the desk prompts reuse FEEDBACK_REASONS, and matching does not read the re
   assert.match(wa, /ReasonPrompt/);
   assert.match(page, /Reasons to review/);
   assert.match(page, /ReasonReviewActions/);
-  assert.match(page.slice(page.indexOf("Reasons to review") - 180, page.indexOf("Reasons to review")), /owner \?/);
+  assert.match(page.slice(page.indexOf("Reasons to review") - 180, page.indexOf("Reasons to review")), /deskAdmin \?/);
   for (const src of [prompt, fit, lead, wa, actions]) {
     assert.doesNotMatch(src, /Periskope/);
     assert.doesNotMatch(src, /\+?\d{7,}/);

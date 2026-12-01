@@ -22,12 +22,12 @@ test("the AI Desk pages, in the sidebar's order, with How it scores after Automa
   assert.deepEqual(STAFF_PAGES.map((p) => p.href), ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/automatch/how-it-scores", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"]);
 });
 
-test("an agent and a teacher see every page except How it scores; an owner sees How it scores after Automatch", () => {
+test("an agent sees every page except How it scores; a teacher and an owner see How it scores after Automatch", () => {
   assert.deepEqual(labels(AGENT), ALL_STAFF);
-  assert.deepEqual(labels(TEACHER), ALL_STAFF);
+  assert.deepEqual(labels(TEACHER), OWNER_PAGES);
   assert.deepEqual(labels(OWNER), OWNER_PAGES);
   assert.deepEqual(labels(OWNER_TEACHER), OWNER_PAGES);
-  assert.deepEqual(visibleStaffPages(AGENT), visibleStaffPages(TEACHER));
+  assert.deepEqual(visibleStaffPages(TEACHER), visibleStaffPages(OWNER));
   assert.deepEqual(visibleStaffPages(OWNER), visibleStaffPages(OWNER_TEACHER));
 });
 

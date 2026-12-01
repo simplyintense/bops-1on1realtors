@@ -81,6 +81,14 @@ export function teachAllowed(email: string | null | undefined, env: Env = proces
   return !!email && emailAllowed(email, teachers);
 }
 
+/**
+ * Desk admins: owners (BOPS_OWNER_EMAILS) and teachers (BOPS_TEACH_EMAILS). Unlocks every gated page and action
+ * in the AI Desk sidebar (Desk through Teach). Bot Workspace and other owner-only app views stay on ownerAllowed.
+ */
+export function deskAdminAllowed(email: string | null | undefined, env: Env = process.env): boolean {
+  return ownerAllowed(email, env) || teachAllowed(email, env);
+}
+
 /** Paths that skip the gate: they prove themselves (signatures, tokens) or say nothing. */
 export const GATE_OPEN_PATHS = new Set([
   "/api/health",
@@ -157,7 +165,8 @@ export const AGENT_PAGES = [
 
 /**
  * Desk pages under an AGENT_PAGES prefix that stay owner-only. Checked first in agentMayReach, so
- * /realty/automatch/how-it-scores is not opened by the /realty/automatch prefix.
+ * /realty/automatch/how-it-scores is not opened by the /realty/automatch prefix. Teachers (desk admins) may
+ * open these; agentMayReach allows them when `teacher` is set. Bot Workspace is not in this list.
  */
 export const OWNER_ONLY_PAGES = ["/realty/automatch/how-it-scores"] as const;
 
@@ -180,7 +189,7 @@ export const AGENT_APIS: readonly ApiRule[] = [
   { methods: ["POST"], match: (p) => p === "/api/realty/match-status" },
   // "Not a lead" on a desk card: the route only marks what the agent may see on their own desk (realty/node/not-a-lead.ts).
   { methods: ["POST"], match: (p) => p === "/api/realty/not-a-lead" },
-  // Approve and dismiss on Teach (/api/realty/learn/reason-review) are not here: owners only, checked by ownerAccess.
+  // Approve and dismiss on Teach (/api/realty/learn/reason-review) are in DESK_ADMIN_APIS (owners and teachers).
   // "Test how the desk reads this" on the teach page: any signed-in staff member; nothing is saved (realty/node/learn-actions.ts previewText).
   { methods: ["POST"], match: (p) => p === "/api/realty/learn/preview" },
   // The guided tour marks itself seen (realty/node/tour-seen.ts).
@@ -203,6 +212,18 @@ export const TEACHER_APIS: readonly ApiRule[] = [
   { methods: ["POST"], match: (p) => p === "/api/realty/learn/answer" },
 ];
 
+/** Desk-admin APIs: the gated actions in the AI Desk sidebar, open to owners and teachers (not Bot Workspace). */
+export const DESK_ADMIN_APIS: readonly ApiRule[] = [
+  { methods: ["GET", "HEAD"], match: (p) => p === "/api/realty/search" },
+  { methods: ["GET", "HEAD"], match: (p) => p === "/api/realty/search/export" },
+  { methods: ["GET", "HEAD", "POST"], match: (p) => p === "/api/realty/automatch-alert" },
+  { methods: ["POST"], match: (p) => p === "/api/realty/replay" },
+  { methods: ["GET", "HEAD"], match: (p) => p === "/api/realty/posts" },
+  { methods: ["GET", "HEAD"], match: (p) => /^\/api\/realty\/posts\/[^/]+$/.test(p) },
+  { methods: ["GET", "HEAD"], match: (p) => p === "/api/realty/admin-digest" },
+  { methods: ["POST"], match: (p) => p === "/api/realty/learn/reason-review" },
+];
+
 /** Files from public/ (a logo, icons, fonts), and the favicon: they carry nothing of the team's. Never under /api/. */
 export function isStaticAsset(path: string): boolean {
   if (path.startsWith("/api/") || path.includes("..")) return false;
@@ -221,11 +242,11 @@ export function agentMayReach(path: string, method: string, opts: { teacher?: bo
   if (!path.startsWith("/api/")) {
     if (isStaticAsset(path)) return read;
     if (!read) return false;
-    if (OWNER_ONLY_PAGES.some((base) => under(path, base))) return false;
+    if (OWNER_ONLY_PAGES.some((base) => under(path, base))) return !!opts.teacher && read;
     if (AGENT_EXACT_PAGES.includes(path) || AGENT_POST_PAGE.test(path)) return true;
     return AGENT_PAGES.some((base) => under(path, base));
   }
-  const rules = opts.teacher ? [...AGENT_APIS, ...TEACHER_APIS] : AGENT_APIS;
+  const rules = opts.teacher ? [...AGENT_APIS, ...TEACHER_APIS, ...DESK_ADMIN_APIS] : AGENT_APIS;
   return rules.some((r) => r.methods.includes(m) && r.match(path));
 }
 

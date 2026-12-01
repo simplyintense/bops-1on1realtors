@@ -37,7 +37,7 @@ export const metadata: Metadata = { title: "Teach · 1on1 Realtors staff", robot
  * shown here. For owners only (ownerAllowed): "What agents told us", the reasons agents gave for their outcomes on the lead cards.
  */
 export default async function LearnPage({ searchParams }: { searchParams: Promise<QueryParams> }) {
-  const { teacher, owner } = await viewer();
+  const { teacher, deskAdmin } = await viewer();
   const raw = await searchParams;
   const root = periskopeRoot();
   const { queue, queueWindow, past, pastWindow, flags, areas, unknown, guesses } = withSearchStore(root, (store) => {
@@ -57,8 +57,8 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
     };
   });
   const questions = listOpenQuestions(root);
-  const told = owner ? agentFeedbackSummary(new PeriskopeStore(periskopeRoot()).matchStatuses()) : null;
-  const pending = owner ? pendingReasonReviews(root) : [];
+  const told = deskAdmin ? agentFeedbackSummary(new PeriskopeStore(periskopeRoot()).matchStatuses()) : null;
+  const pending = deskAdmin ? pendingReasonReviews(root) : [];
   const pastRows: PastRow[] = past.map((t) => ({
     ...t,
     when: t.taughtAt ? dateAst(t.taughtAt) : "",
@@ -237,7 +237,7 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
         </>
       ) : null}
 
-      {owner ? (
+      {deskAdmin ? (
         <section>
           <h2 className="mt-12 text-xl font-semibold">Reasons to review</h2>
           <p className="rt-muted mt-2 text-sm">

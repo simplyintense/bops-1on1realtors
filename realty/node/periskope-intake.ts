@@ -36,7 +36,7 @@ import {
 } from "../flow/periskope.ts";
 import type { CrmSource, Listing } from "../flow/source.ts";
 import { sharedCrmSource } from "./crm-shared.ts";
-import { GATE_COOKIE, gateConfig, ownerAllowed, publicDemo, readSession, teachAllowed } from "../../lib/gate.ts";
+import { GATE_COOKIE, deskAdminAllowed, gateConfig, ownerAllowed, publicDemo, readSession, teachAllowed } from "../../lib/gate.ts";
 import { appendJsonl } from "./jsonl.ts";
 import { PeriskopeStore, type LeadRow, type LiveRow, type MarketOutboxRow, type SeenRow } from "./periskope-store.ts";
 import { pollGroups } from "./periskope-groups.ts";
@@ -765,6 +765,16 @@ export async function ownerAccess(request: Request, env: Env = runtimeEnv()): Pr
   const denied = await staffAccess(request, env);
   if (denied) return denied;
   return ownerAllowed(await staffEmail(request, env), env) ? null : reply(403, { error: "Owners only." });
+}
+
+/**
+ * staffAccess, then desk admins (owners or teachers, deskAdminAllowed). 403 for a signed-in person who is neither.
+ * Use this for the gated AI Desk sidebar actions. Bot Workspace stays on ownerAccess / ownerAllowed.
+ */
+export async function deskAdminAccess(request: Request, env: Env = runtimeEnv()): Promise<Reply | null> {
+  const denied = await staffAccess(request, env);
+  if (denied) return denied;
+  return deskAdminAllowed(await staffEmail(request, env), env) ? null : reply(403, { error: "Not allowed." });
 }
 
 /**

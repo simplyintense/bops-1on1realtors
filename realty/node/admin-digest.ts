@@ -1,7 +1,7 @@
 import { runtimeEnv } from "../flow/env.ts";
 import { buildAdminDigest, publicBaseUrl, type AdminDigest } from "../flow/admin-digest.ts";
 import { automatchRun, type AutomatchOpts } from "./automatch.ts";
-import { ownerAccess } from "./periskope-intake.ts";
+import { deskAdminAccess } from "./periskope-intake.ts";
 import { periskopeRoot } from "./periskope-root.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
 
@@ -22,13 +22,13 @@ export async function loadAdminDigest(o: AutomatchOpts = {}): Promise<AdminDiges
 }
 
 /**
- * The owners' preview (app/api/realty/admin-digest). Owners only, through ownerAccess: signed out is 401, and anyone else is
+ * The owners' preview (app/api/realty/admin-digest). Owners only, through deskAdminAccess: signed out is 401, and anyone else is
  * 403 with { error } before any data is read, as the other owners' routes do. Then the preview as HTML, or as plain text with
  * ?format=txt. It only renders; it never sends.
  */
 export async function adminDigestRoute(request: Request, o: AutomatchOpts = {}): Promise<Response> {
   const env = o.env ?? runtimeEnv();
-  const denied = await ownerAccess(request, env);
+  const denied = await deskAdminAccess(request, env);
   if (denied) return Response.json(denied.body, { status: denied.status });
   const digest = await loadAdminDigest({ ...o, env });
   const text = new URL(request.url).searchParams.get("format") === "txt";

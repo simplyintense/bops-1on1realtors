@@ -1,4 +1,4 @@
-import { emailAllowed, ownerAllowed, parseAllowlist } from "../../lib/gate.ts";
+import { deskAdminAllowed, emailAllowed, gateConfig, ownerAllowed, parseAllowlist } from "../../lib/gate.ts";
 import { CRM_UNREACHABLE_TEXT, toMatchListing, type CrmListingsState, type CrmSeam } from "../flow/crm-seam.ts";
 import { digestOf, liveDesk, type Digest, type LiveDesk } from "../flow/live-match.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
@@ -34,7 +34,7 @@ function clientFrom(o: Opts): MarketClient | null {
 
 /** The market's buyer requests. Owners only (ownerAllowed): anyone else gets { status: "owners-only" } and the market isn't called. */
 export async function staffRequests(c: RequestCriteria, o: Opts & { limit?: number; email?: string | null } = {}): Promise<RequestsResult> {
-  if (!ownerAllowed(o.email, o.env ?? runtimeEnv())) return { status: "owners-only" };
+  if (!deskAdminAllowed(o.email, o.env ?? runtimeEnv())) return { status: "owners-only" };
   try {
     return await searchRequests(c, clientFrom(o), o.limit ?? REQUEST_LIMIT);
   } catch {
@@ -58,14 +58,19 @@ export async function staffRecommendations(o: Opts & { email: string | null; lis
   const agentId = email ? (agents.find((a) => a.email === email)?.id ?? null) : null;
   const owners = parseAllowlist(env.BOPS_OWNER_EMAILS ?? "");
   const caller = clientFrom({ env, fetcher: o.fetcher });
-  // Only an owner gets the market side, so only an owner's desk reads the market's requests.
-  const owner = !!o.email && emailAllowed(o.email, owners);
+  // Desk admins get the market side. With the login gate off there's no session, so this falls back to the owner and
+  // teacher lists themselves (a missing list is nobody), matching the previous BOPS_OWNER_EMAILS-only check.
+  const cfg = gateConfig(env);
+  const owner = !cfg
+    ? !!o.email && (emailAllowed(o.email, owners) || emailAllowed(o.email, parseAllowlist(env.BOPS_TEACH_EMAILS ?? "").filter((a) => !a.startsWith("@"))))
+    : deskAdminAllowed(o.email, env);
+  const recOwners = owner && o.email ? [...new Set([...owners, o.email.trim().toLowerCase()])] : owners;
   const requests: RequestsResult = owner
     ? await searchRequests(OPEN_REQUESTS, caller, DESK_REQUESTS).catch((): RequestsResult => ({ status: "error", reason: "unavailable" }))
     : { status: "ok", rows: [] };
   const recs = await recommendationsFor({
     email: o.email,
-    owners,
+    owners: recOwners,
     listings: o.listings ?? (crm.status === "ok" ? crm.listings.filter((l) => l.status === "active").map(toMatchListing) : null),
     agentId,
     requests,
@@ -86,5 +91,5 @@ export async function staffDigest(o: { email: string | null; env?: Env; intakeRo
   if (!o.email && !ownerAllowed(null, env)) return { owner: false };
   const store = new PeriskopeStore(o.intakeRoot ?? defaultIntakeRoot());
   const crm = await (o.seam ?? crmSeamFromEnv(env)).listings();
-  return { owner: ownerAllowed(o.email, env), digest: digestOf(store.liveShown(), o.now ?? new Date(), 24, store.matchStatuses()), crmText: crm.status === "ok" ? null : crm.text };
+  return { owner: deskAdminAllowed(o.email, env), digest: digestOf(store.liveShown(), o.now ?? new Date(), 24, store.matchStatuses()), crmText: crm.status === "ok" ? null : crm.text };
 }

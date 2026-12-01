@@ -159,7 +159,7 @@ export const DESK_LINKS: readonly DeskLink[] = [
 export const LOGOUT = { label: "Logout", href: "/api/gate/logout", icon: "LogOut" } as const;
 
 
-/** The AI Desk links this viewer may see. "How it scores" is owner-only. */
+/** The AI Desk links this viewer may see. "How it scores" is for desk admins (owners and teachers). */
 export function visibleDeskLinks(owner: boolean): readonly DeskLink[] {
   return DESK_LINKS.filter((l) => owner || !l.ownerOnly);
 }

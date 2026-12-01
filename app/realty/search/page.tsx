@@ -48,7 +48,7 @@ const snippet = (s: string | null) => {
  * original text (the same fields the agent search leaves out). Their APIs (app/api/realty/search, export) stay owner-only.
  */
 export default async function SearchPage({ searchParams }: { searchParams: Promise<Params> }) {
-  const { email, owner, teacher, staff } = await viewer();
+  const { email, owner, teacher, staff, deskAdmin } = await viewer();
   if (!staffMayOpen({ owner, staff })) redirect("/realty/desk");
   // One event per authorized query, for either source (the redirect above means a viewer who is turned away is not logged).
   // recordRealtySearchEvent never throws. setImmediate keeps the insert off the page's critical path so a locked
@@ -58,14 +58,14 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
   setImmediate(() => recordRealtySearchEvent(root, who));
   const raw = await searchParams;
   // Only owners reach the online feed, and a non-owner's group filter is ignored (the group name is not theirs to search by).
-  const source = owner ? sourceFrom(raw) : "groups";
-  const filters: Params = owner ? raw : { ...raw, group: undefined };
+  const source = deskAdmin ? sourceFrom(raw) : "groups";
+  const filters: Params = deskAdmin ? raw : { ...raw, group: undefined };
   const sourceNav = (
     <nav aria-label="Source" className="mt-6 flex flex-wrap gap-2">
       <Link href={hrefWith(raw, { source: undefined, offset: undefined, page: undefined })} className="rt-chip" aria-pressed={source === "groups"}>
         WhatsApp groups
       </Link>
-      {owner ? (
+      {deskAdmin ? (
         <Link href={hrefWith(raw, { source: "online", kind: undefined, offset: undefined, page: undefined })} className="rt-chip" aria-pressed={source === "online"}>
           Online feed
         </Link>
@@ -115,7 +115,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
     const v = raw[k];
     return Array.isArray(v) ? v[0] ?? "" : v ?? "";
   };
-  const columns = owner ? 11 : 10;
+  const columns = deskAdmin ? 11 : 10;
 
   return (
     <main className="mx-auto w-full max-w-7xl px-5 py-10">
@@ -124,7 +124,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
       <p className="rt-muted mt-3">
         Listings and buyer or renter requests from the allowlisted groups, de-duplicated across groups. Posts too vague to
         match wait in Needs explanation. Times are AST.
-        {owner ? (
+        {deskAdmin ? (
           <>
             {" "}
             <a className="rt-link" href="/api/realty/search/export">
@@ -160,7 +160,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
           <option value="rent">Rent</option>
           <option value="shortlet">Short let</option>
         </select>
-        {owner ? <input name="group" defaultValue={val("group")} placeholder="Group" className="rt-field" aria-label="Group" /> : null}
+        {deskAdmin ? <input name="group" defaultValue={val("group")} placeholder="Group" className="rt-field" aria-label="Group" /> : null}
         <input name="from" defaultValue={val("from")} placeholder="From YYYY-MM-DD" className="rt-field" aria-label="From date" />
         <input name="to" defaultValue={val("to")} placeholder="To YYYY-MM-DD" className="rt-field" aria-label="To date" />
         <div className="flex gap-2">
@@ -187,7 +187,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
                 <tr>
                   <th className="px-2 py-2">Last seen</th>
                   <th className="px-2 py-2">Seen</th>
-                  {owner ? <th className="px-2 py-2">Group(s)</th> : null}
+                  {deskAdmin ? <th className="px-2 py-2">Group(s)</th> : null}
                   <th className="px-2 py-2">Sender</th>
                   <th className="px-2 py-2">Phone</th>
                   <th className="px-2 py-2">Area / development</th>
@@ -200,7 +200,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
               </thead>
               <tbody>
                 {found.rows.map((r) => (
-                  <ResultRows key={r.id} r={r} tab={tab} owner={owner} teacher={teacher} photos={photos} columns={columns} />
+                  <ResultRows key={r.id} r={r} tab={tab} owner={deskAdmin} teacher={teacher} photos={photos} columns={columns} />
                 ))}
               </tbody>
             </table>

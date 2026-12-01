@@ -1,4 +1,4 @@
-import { ownerAccess } from "@/realty/node/periskope-intake.ts";
+import { deskAdminAccess } from "@/realty/node/periskope-intake.ts";
 import { exportSheets } from "@/realty/node/search-store.ts";
 import { periskopeRoot } from "@/realty/node/periskope-root.ts";
 
@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
  *   GET → 200 { Supply: string[][], Demand: string[][], "Needs explanation": string[][] }
  */
 export async function GET(request: Request) {
-  const denied = await ownerAccess(request);
+  const denied = await deskAdminAccess(request);
   if (denied) return Response.json(denied.body, { status: denied.status });
   return Response.json(exportSheets(periskopeRoot()));
 }

@@ -3,10 +3,9 @@
  * top nav (staff-nav.tsx) and the guided tour read this list. The left sidebar's AI Desk group (sidebar-model.ts DESK_LINKS)
  * lists the same pages in the same order. The 1on1 CRM's pages are not here: they are the CRM's own links in the sidebar model.
  *
- * Most pages are in the AI Desk sidebar for all signed-in staff. "How it scores" is owner-only (ownerOnly: true): agents and
- * teachers do not see the nav item and cannot open the route. The owner-only and teacher-only APIs behind the other pages stay
- * owner- or teacher-only (lib/gate.ts), and those pages hide their mutation buttons from anyone who isn't an owner or teacher.
- * The Bot Workspace (/) is not listed: it is owner-only, reached by URL.
+ * Most pages are in the AI Desk sidebar for all signed-in staff. "How it scores" is a desk-admin page (ownerOnly: true):
+ * owners and teachers see it; agents do not. The APIs behind the other pages stay on the desk-admin or teacher checks
+ * (lib/gate.ts deskAdminAllowed / teachAllowed). The Bot Workspace (/) is not listed: it is owner-only, reached by URL.
  */
 export const STAFF_PAGES: readonly StaffPageEntry[] = [
   { href: "/realty/desk", label: "Desk", ownerOnly: false, teacherOnly: false },
@@ -37,7 +36,7 @@ export function navTourId(href: string): string {
 
 /** The entries this viewer may see, in nav order. */
 export function visibleStaffPages(viewer: { owner: boolean; teacher: boolean }): StaffPage[] {
-  return STAFF_PAGES.filter((p) => (viewer.owner || !p.ownerOnly) && (viewer.teacher || !p.teacherOnly));
+  return STAFF_PAGES.filter((p) => (viewer.owner || viewer.teacher || !p.ownerOnly) && (viewer.teacher || !p.teacherOnly));
 }
 
 /**

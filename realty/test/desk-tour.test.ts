@@ -68,7 +68,7 @@ test("every staff member's tour follows the AI Desk pages they can see, in nav o
   const staffPages = ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"];
   const ownerPages = ["/realty/desk", "/realty/search", "/realty/market", "/realty/automatch", "/realty/automatch/how-it-scores", "/realty/posts", "/realty/digest", "/realty/alerts", "/realty/learn"];
   assert.deepEqual(pagesOf(buildTourSteps(AGENT_ONLY)), staffPages, "agent");
-  assert.deepEqual(pagesOf(buildTourSteps(TEACHER_ONLY)), staffPages, "teacher");
+  assert.deepEqual(pagesOf(buildTourSteps(TEACHER_ONLY)), ownerPages, "teacher");
   assert.deepEqual(pagesOf(buildTourSteps(OWNER_ONLY)), ownerPages, "owner");
   assert.deepEqual(pagesOf(buildTourSteps(ROLES.ownerAndTeacher)), ownerPages, "owner who teaches");
   for (const [name, role] of Object.entries({ agent: AGENT_ONLY, owner: OWNER_ONLY, teacher: TEACHER_ONLY, both: ROLES.ownerAndTeacher })) {

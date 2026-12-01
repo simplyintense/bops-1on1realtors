@@ -456,9 +456,9 @@ test("owners only: signed out is 401, an agent or anyone else is 403 with no dat
   const r = out.result;
   assert.equal(r.signedOut.status, 401);
   assert.equal(r.agent.status, 403);
-  assert.deepEqual(await r.agent.json(), { error: "Owners only." });
+  assert.deepEqual(await r.agent.json(), { error: "Not allowed." });
   assert.equal(r.staffNotOwner.status, 403, "a staff address that isn't an owner");
-  assert.deepEqual(await r.staffNotOwner.json(), { error: "Owners only." });
+  assert.deepEqual(await r.staffNotOwner.json(), { error: "Not allowed." });
   assert.equal(r.outsider.status, 401, "an address outside the staff list never gets in");
   assert.equal(r.html.status, 200);
   assert.match(r.html.headers.get("content-type") ?? "", /^text\/html/);

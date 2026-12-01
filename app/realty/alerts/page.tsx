@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Auto-Match Alert · 1on1 Realtors", robots: { index: false, follow: false } };
 
 export default async function AutoMatchAlertPage({ searchParams }: { searchParams: Promise<QueryParams> }) {
-  const { owner } = await viewer();
+  const { deskAdmin } = await viewer();
   const raw = await searchParams;
   const loaded = await loadAutoMatchAlerts().catch(() => null);
   const alertWindow = loaded ? pageWindow({ page: raw.page, pageSize: CARD_PAGE_SIZE, total: loaded.alerts.length }) : null;
@@ -30,7 +30,7 @@ export default async function AutoMatchAlertPage({ searchParams }: { searchParam
       <p className="rt-muted mt-3">
         One email per strong match, addressed to the agent who holds the listing. Live sending stays off until
         AUTOMATCH_ALERT_ENABLED is on.
-        {owner ? " You can still send one [TEST] alert to miles@simplyintense.com (no CC or BCC) from this page." : null}
+        {deskAdmin ? " You can still send one [TEST] alert to miles@simplyintense.com (no CC or BCC) from this page." : null}
       </p>
       {!loaded ? (
         <div className="mt-6">
@@ -44,7 +44,7 @@ export default async function AutoMatchAlertPage({ searchParams }: { searchParam
             {loaded.flip.wouldSendImmediately} would go immediately. Enabled: {loaded.enabled ? "yes" : "no"}. Transport:{" "}
             {loaded.hasTransport ? "yes" : "no"}.
           </p>
-          {owner ? <TestSendButton /> : null}
+          {deskAdmin ? <TestSendButton /> : null}
           {alerts.length && alertWindow ? (
             <>
             <ol className="mt-8 grid gap-8" data-tour="alerts-emails">

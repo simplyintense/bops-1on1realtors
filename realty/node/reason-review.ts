@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ownerAccess, staffEmail, exclusive, type Reply } from "./periskope-intake.ts";
+import { deskAdminAccess, staffEmail, exclusive, type Reply } from "./periskope-intake.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import { scrubPhones, type FeedbackReason } from "../flow/match-status.ts";
 import { parseReviewPost, type ReasonReview, type ReasonReviewContext, type ReasonReviewKind } from "../flow/reason-review.ts";
@@ -92,7 +92,7 @@ export type ReviewOptions = { env?: Env; root?: string; now?: () => Date };
 /** Owner-only approve or dismiss. A pending row moves; the same action again changes nothing; the other action is refused. */
 export async function decideReasonReview(request: Request, o: ReviewOptions = {}): Promise<Reply> {
   const env = o.env ?? runtimeEnv();
-  const denied = await ownerAccess(request, env);
+  const denied = await deskAdminAccess(request, env);
   if (denied) return denied;
   let body: unknown;
   try {

@@ -329,7 +329,7 @@ test("the AI Desk group lists the desk pages in order, with Sparkles, open by de
   for (const gone of ["Market Search", "1on1 CRM Automatch", "Workspace", "Supply & Demand"]) {
     assert.ok(!labels.includes(gone), gone);
   }
-  assert.ok(code(SIDEBAR).includes("visibleDeskLinks(owner).map"), "the component renders the links this owner may see");
+  assert.ok(code(SIDEBAR).includes("visibleDeskLinks(owner || teacher).map"), "the component renders the links a desk admin may see");
   assert.ok(!code(SIDEBAR).includes("DESK_MARKET_SEARCH"), "the standalone Market Search link is gone");
 });
 
@@ -362,7 +362,7 @@ test("nothing is fixed, sticky or scrolled on its own: the sidebar sits in the p
 });
 
 test("the sidebar takes the role and the desk owner flag: no email, no address and no account detail is rendered", () => {
-  assert.ok(LAYOUT.includes("<StaffSidebar role={crmRole({ email, owner })} owner={owner} />"));
+  assert.ok(LAYOUT.includes("<StaffSidebar role={crmRole({ email, owner })} owner={owner} teacher={teacher} />"));
   assert.ok(!/email|@/i.test(code(SIDEBAR)), "the component never sees or shows an email");
 });
 
