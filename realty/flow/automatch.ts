@@ -97,7 +97,11 @@ export type AutomatchAsk = {
 
 export type AreaRelation = "same" | "nearby";
 export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number };
-export type Scored = { score: number; reason: string; parts: ScoreParts };
+/**
+ * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it, so
+ * reapplyPenalties can put them back after the agents' feedback rescored a pair from its parts. Absent when there was none.
+ */
+export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null } };
 export type Band = "strong" | "fair";
 export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation };
 /**
@@ -219,11 +223,29 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
     bits.push("furnishing mismatch cannot reach a strong match");
   }
   const reason = bits.filter((s): s is string => s != null).join(", ");
+  const penaltyPoints = furnish.points + kindPenalty.points;
   return {
     score,
     reason,
     parts,
+    ...(penaltyPoints > 0 ? { penalty: { points: penaltyPoints, cap: furnish.points > 0 ? FURNISHING_MISMATCH_SCORE_CAP : null } } : {}),
   };
+}
+
+/**
+ * The furnishing and kind penalties, applied again after the agents' feedback: a feedback rule that rescores a pair from its
+ * parts (agent-feedback.ts, a nearby area marked wrong) would otherwise drop them, and a penalised pair could climb back. A pair
+ * never ends above its parts' total less its penalty, nor above its cap. Scores only go down; best first again. Pure.
+ */
+export function reapplyPenalties<T extends AutomatchPair>(pairs: readonly T[]): T[] {
+  return sortPairs(
+    pairs.map((p) => {
+      if (!p.penalty) return p;
+      let score = Math.min(p.score, Math.max(0, totalScore(p.parts) - p.penalty.points));
+      if (p.penalty.cap != null) score = Math.min(score, p.penalty.cap);
+      return score === p.score ? p : { ...p, score };
+    }),
+  );
 }
 
 /** A row's score from its parts: their sum, rounded and kept to 0–100. */

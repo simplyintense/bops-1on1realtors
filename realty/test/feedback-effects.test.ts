@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { MemoryAreaResolver } from "../flow/areas.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
 import { learnFromFeedback, ourListingKey } from "../flow/agent-feedback.ts";
-import { automatchPairs, type AutomatchAsk } from "../flow/automatch.ts";
+import { automatchPairs, reapplyPenalties, totalScore, type AutomatchAsk } from "../flow/automatch.ts";
 import { categoryOfRequest, fitsOurListing, liveCards, type LiveRequest } from "../flow/live-match.ts";
 import { listingKey, type StatusRow } from "../flow/match-status.ts";
 import type { Listing } from "../flow/source.ts";
@@ -179,4 +179,34 @@ test("digestRows: same-demand reposts fold, our-agent asks are not emailed, and 
   const later = lead({ postId: "dddddddddddddddddddddddd", listingKey, senderPhone: "+18685550101", text: TEXT });
   const statuses = [row({ requestId: "aaaaaaaaaaaaaaaaaaaaaaaa", listingKey, status: "contacted" })];
   assert.equal(digestRows([a, later], statuses).length, 0);
+});
+
+test("a house-only ask stays penalised against an apartment after an agent marks the nearby area wrong", async () => {
+  // A house-only ask in Glencoe; the 1on1 apartment is in nearby Westmoorings. The kind penalty (30) is on the pair.
+  const ask = ASK({ area: "Glencoe", type: "house", text: "Good morning. I need a house in Glencoe that’s unfurnished. 2 bedrooms, around 9,000." });
+  const pairs = await automatchPairs([ask], [LISTING()], AREAS, NOW);
+  assert.equal(pairs.length, 1);
+  const before = pairs[0];
+  assert.equal(before.areaRelation, "nearby");
+  assert.equal(before.penalty?.points, 30);
+  assert.equal(before.score, totalScore(before.parts) - 30);
+
+  const wrongArea = row({ requestId: "req-1", listingKey: ourListingKey(LISTING()), status: "not-a-fit", reason: "wrong-area", context: { askArea: "Glencoe", listingArea: "Westmoorings" } as StatusRow["context"] });
+  const learned = learnFromFeedback(pairs, [wrongArea], () => "req-1");
+  // learnFromFeedback (unchanged) rescores the lowered pair from its parts, so on its own the penalty is lost...
+  assert.equal(learned[0].score, totalScore(learned[0].parts));
+  // ...and the final pass puts it back: lowered area, still 30 off, never above where it started.
+  const [after] = reapplyPenalties(applyFurtherFeedback(learned, [wrongArea], () => "req-1"));
+  assert.equal(after.score, totalScore(after.parts) - 30);
+  assert.ok(after.score < before.score, `${after.score} < ${before.score}`);
+});
+
+test("reapplyPenalties keeps the furnishing cap and leaves unpenalised pairs alone", () => {
+  const base = { ask: ASK(), listing: LISTING(), areaRelation: "same" as const, reason: "" };
+  const parts = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5, recency: 15 };
+  const capped = { ...base, parts, score: 100, penalty: { points: 15, cap: 74 } };
+  const plain = { ...base, parts, score: 100 };
+  const [a, b] = reapplyPenalties([capped, plain]);
+  assert.equal(b.score, 74);
+  assert.equal(a.score, 100);
 });
