@@ -485,6 +485,9 @@ const ADVERT_WORDS = new RegExp(
   "iu",
 );
 
+/** An advert's pitch ("an excellent opportunity for an investor looking to acquire …"): its "looking to" is not a request. */
+const ADVERT_PITCH = /\b(?:opportunity|ideal|perfect|great|suit(?:s|ed)?)\b[^.\n]{0,80}?\b(?:investors?|buyers?|families|owners?)\b[^.\n]*/gi;
+
 /** Asking wording is looked for in this many leading characters (a request says what it wants up front). */
 const ASKING_WINDOW = 250;
 
@@ -498,7 +501,7 @@ const SHORT_QUESTION = 300;
 export function looksLikeAdvert(text: string | null | undefined): boolean {
   const t = (text ?? "").trim();
   // Asking wording counts near the start only: adverts often say "ideal for buyers seeking …" further down.
-  if (!t || ASKING_WORDS.test(t.slice(0, ASKING_WINDOW))) return false;
+  if (!t || ASKING_WORDS.test(t.replace(ADVERT_PITCH, " ").slice(0, ASKING_WINDOW))) return false;
   if (t.endsWith("?") && t.length <= SHORT_QUESTION) return false;
   return ADVERT_WORDS.test(t);
 }

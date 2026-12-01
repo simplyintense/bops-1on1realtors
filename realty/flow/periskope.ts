@@ -375,12 +375,12 @@ const ASK = /\b(?:(?:sale|rent|buy|buyer|client|tenant)\s+search\b|search\s*:|wt
 const SUPPLY = /\b(co-?broke|50\/50|just listed|for sale|available)\b/i;
 
 /** Seller/listing merchandising: these posts are supply even if marketing copy also says "seeking". */
-const LISTING_PHRASES = /new\s+to\s+the\s+market|exclusive\s+listing|for\s+rent\s+or\s+sale|for\s+sale\s+or\s+rent|asking\s*(?:price)?\s*[:$]|asking\s+\$|property\s+features|\bhoa\s*(?:fees?|dues|:)|(?:^|\n)\s*\W*pricing\s*:?\s*(?:\n|$)/i;
+const LISTING_PHRASES = /new\s+to\s+the\s+market|exclusive\s+listing|for\s+rent\s+or\s+sale|for\s+sale\s+or\s+rent|asking\s*(?:price)?\s*(?:[:$]|(?:tt|us)\$)|asking\s+\$|property\s+features|\bhoa\s*(?:fees?|dues|:)|(?:^|\n)\s*\W*pricing\s*:?\s*(?:\n|$)/i;
 /**
  * A headline on one line: "FOR SALE |", "TOWNHOUSES FOR SALE – …", "BRAND NEW APARTMENTS FOR RENT - …", "FOR SALE Maraval".
  * Checked only when the text does not open as a request (DEMAND_OPENING), so a request's mid-sentence "for sale" is not an ad.
  */
-const HEADLINE_LISTING = /^[\s\p{Extended_Pictographic}\uFE0F*•·]{0,12}(?:brand\s+new\s+)?(?:(?:[\p{L}\d'’&,.-]+\s+){0,4}?for\s+(?:sale|rent)\s*(?:[|–—-]|$)|(?:(?:townhouse|apartment|house|penthouse|villa|unit|condo)s?\s+)?for\s+(?:sale|rent)\b|(?:townhouse|apartment|house|penthouse|unit)\s+for\b)/iu;
+const HEADLINE_LISTING = /^[\s\p{Extended_Pictographic}\uFE0F*•·]{0,12}(?:brand\s+new\s+)?(?:(?:[\p{L}\d'’&,.-]+\s+){0,4}?for\s+(?:sale|rent)[\s*_~]*(?:[|–—-]|$)|(?:(?:townhouse|apartment|house|penthouse|villa|unit|condo)s?\s+)?for\s+(?:sale|rent)\b|(?:townhouse|apartment|house|penthouse|unit)\s+for\b)/iu;
 const DEMAND_OPENING = /^(?:still\s+)?(?:looking(?:\s+for)?|seeking|search(?:ing)?\s+for|in search (?:of|for)|anyone (?:have|has|got)|client\s+needs?|needs?\s+(?:a|an)|wanted)\b/i;
 
 function hasPriceCue(body: string): boolean {
@@ -397,11 +397,37 @@ export function listingSignals(body: string): boolean {
   return lines.slice(0, 6).some((l) => HEADLINE_LISTING.test(l));
 }
 
+const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const MONTH_INDEX = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+// A nightly rate or a night count: "per night", "a night", "nightly", "any night", "10 nights".
+const NIGHTLY = /\b(?:per|a|each|\/)\s?nights?\b|\bnightly\b|\bany\s+nights?\b|\b\d+[\s-]nights?\b/i;
+// A date span within a month or across two: "Dec 20-28th", "December 13th–23rd", "Dec 28 to Jan 4".
+const DATE_SPAN = new RegExp(String.raw`\b(${MONTHS})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:-|–|—|to|until)\s*(?:(${MONTHS})\.?\s+)?(\d{1,2})(?:st|nd|rd|th)?\b`, "gi");
+const SHORT_STAY_DAYS = 31;
+const SALE_DATES = /\b(?:for sale|buy|buying|purchase|open house|viewings?)\b/i;
+
+/** True when the text asks for or offers a stay by the night, or names a date span of a month or less ("Dec 20-28th"). */
+export function readsAsShortStay(text: string): boolean {
+  if (NIGHTLY.test(text)) return true;
+  // A date span in a sale post is an open house or a closing date, not a stay.
+  if (SALE_DATES.test(text)) return false;
+  for (const m of text.matchAll(DATE_SPAN)) {
+    const from = MONTH_INDEX.indexOf(m[1].slice(0, 3).toLowerCase());
+    const to = MONTH_INDEX.indexOf((m[3] ?? m[1]).slice(0, 3).toLowerCase());
+    const days = (Date.UTC(2001, to, Number(m[4])) - Date.UTC(2001, from, Number(m[2]))) / 86_400_000;
+    const span = days < 0 ? days + 365 : days;
+    if (span >= 1 && span <= SHORT_STAY_DAYS) return true;
+  }
+  return false;
+}
+
 /** The structured facts in a message. Each one is what the text says, plus any taught term that fills a gap. */
 export function factsOf(body: string, terms: readonly KnownTerm[] = []): Facts {
   const interest = findInterest(body);
   const budget = findBudget(body);
   const place = applyKnownTerms({ area: findAreas(body)[0] ?? null, development: null, type: interest.types[0] ?? null, listingType: null }, body, terms);
+  // A stay by the night or for a few days is a short let, whatever a taught term says about sale or rent. Its small dollar figure is a nightly rate (findBudget drops anything under 1,000), never a sale budget.
+  if (readsAsShortStay(body)) place.listingType = "shortlet";
   return {
     area: place.area ?? place.development,
     beds: interest.bedrooms,
