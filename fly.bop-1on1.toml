@@ -22,7 +22,7 @@ primary_region = "iad"
   PERISKOPE_ALLOWED_GROUPS = "AREA Registered Agents|R. E. SEARCHES ONLY|🇹🇹🏡 Anything Real Estate❤️|REAL ESTATE AGENTS OF T&T|Top Notch Realtors|T&T Realty Co Broke Group"
   PERISKOPE_ALLOWED_CHAT_IDS = "18686789715-1444916451@g.us|120363139007270954@g.us|18686209603-1626217638@g.us|18686894126-1467511703@g.us|18683898353-1597076235@g.us|18687143939-1555072973@g.us"
   # Teachers (comma-separated emails): may open /realty/learn and teach Bops. Anyone else gets a 404. Unset: nobody can teach on the web.
-  BOPS_TEACH_EMAILS = "miles@simplyintense.com"
+  BOPS_TEACH_EMAILS = "miles@simplyintense.com,admin@1on1realtors.com,wendy@1on1realtors.com"
 
 # Chats, bots and settings (.data/) survive deploys and restarts.
 [[mounts]]
