@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { ownerAllowed } from "../../lib/gate.ts";
 import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
-import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
+import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
@@ -167,7 +167,8 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   };
   const statuses = new PeriskopeStore(root).matchStatuses();
   const learned = learnFromFeedback(scored, statuses, postIdOf);
-  const further = applyFurtherFeedback(learned, statuses, postIdOf);
+  // The furnishing and kind penalties hold after feedback that rescored a pair from its parts.
+  const further = reapplyPenalties(applyFurtherFeedback(learned, statuses, postIdOf));
   // A listing's holding agent asking for their own listing is not a buyer: left out before the folding and the bands.
   const others = further.filter((p) => !isListingHolderAsk(p.ask.sender, p.listing.agentId, agents));
   // A marked copy (a status on this ask's request and listing) stands for its repost group.
