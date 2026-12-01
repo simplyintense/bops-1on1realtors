@@ -11,6 +11,7 @@ import {
   tokensFromAddresses,
 } from "../flow/automatch-alert-reply.ts";
 import { listingKeyFromToken, replyTokenOf, webhookAuthorized } from "../node/automatch-alert-reply.ts";
+import { GATE_OPEN_PATHS } from "../../lib/gate.ts";
 
 test("reply receiving is off by default, and the root domain is never used", () => {
   assert.equal(alertReplyEnabled({}), false);
@@ -62,4 +63,10 @@ test("webhookAuthorized requires the exact secret", () => {
   assert.equal(webhookAuthorized(ok, env), true);
   assert.equal(webhookAuthorized(bad, env), false);
   assert.equal(webhookAuthorized(ok, {}), false);
+});
+
+test("the reply webhook is an open path, so Resend can reach it without a staff session", () => {
+  const path = "/api/realty/automatch-alert-reply";
+  assert.equal(GATE_OPEN_PATHS.has(path), true);
+  assert.equal(GATE_OPEN_PATHS.has(`${path}/extra`), false);
 });

@@ -111,6 +111,8 @@ export const GATE_OPEN_PATHS = new Set([
   "/api/realty/learn/flag-match",
   // The CRM's Recent Discussions read of Auto-Match alerts this agent holds (realty/node/holding-agent-alerts.ts), checked by the same bearer token. Never the owner-all view.
   "/api/realty/holding-agent-alerts",
+  // Inbound Auto-Match alert replies (realty/node/automatch-alert-reply.ts), checked by AUTOMATCH_ALERT_REPLY_SECRET. Public Resend calls this; the route stays 404 until the flag is on.
+  "/api/realty/automatch-alert-reply",
 ]);
 
 /** Where staff land after sign-in: the desk. */
