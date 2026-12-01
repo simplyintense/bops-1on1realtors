@@ -65,7 +65,7 @@ test("the Maraval per-night ask is a short let, with or without the old 'apartme
 
 test("short-stay wording: per night, nightly, any night, night counts and a date span of a month or less", () => {
   for (const s of ["US$300 per night", "$150 a night", "nightly rate", "any night, 2 bed", "10 nights in December", "Dec 20-28th", "December 13th–23rd, 2026", "Dec 28 to Jan 4"]) assert.equal(readsAsShortStay(s), true, s);
-  for (const s of ["3 bed in Maraval, budget TT$2.5m", "2 bed in Westmoorings from Dec 1 to Jan 31", "Looking for a 3 bed apartment, 1 year lease", "Night shift workers welcome", "Open house Dec 12-13th, 3 bed townhouse for sale", "3-4 bedrooms, TT$9,000"]) assert.equal(readsAsShortStay(s), false, s);
+  for (const s of ["3 bed in Maraval, budget TT$2.5m", "2 bed in Westmoorings from Dec 1 to Jan 31", "Looking for a 3 bed apartment, 1 year lease", "Night shift workers welcome", "Open house Dec 12-13th, 3 bed townhouse for sale", "3-4 bedrooms, TT$9,000", "Sold with appliances. Nightly security (7:00 PM – 5:00 AM). HOA $950/month", "Ideal for investment - potential earnings of $3K per night.", "3 bed townhouse for sale, rents at $200 a night"]) assert.equal(readsAsShortStay(s), false, s);
 });
 
 test("the Gopaul Lands FOR SALE ad, in both copies, is a seller post: listing signals win over 'looking to acquire'", () => {

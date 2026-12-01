@@ -404,10 +404,15 @@ const NIGHTLY = /\b(?:per|a|each|\/)\s?nights?\b|\bnightly\b|\bany\s+nights?\b|\
 // A date span within a month or across two: "Dec 20-28th", "December 13th–23rd", "Dec 28 to Jan 4".
 const DATE_SPAN = new RegExp(String.raw`\b(${MONTHS})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*(?:-|–|—|to|until)\s*(?:(${MONTHS})\.?\s+)?(\d{1,2})(?:st|nd|rd|th)?\b`, "gi");
 const SHORT_STAY_DAYS = 31;
+const NIGHTLY_SERVICE = /\bnightly\s+(?:security|patrols?|guards?|watchm[ae]n)\b/gi;
+const SOLD_POST = /\bfor\s+sale\b|\binvest(?:ment|ors?)\b|\bpotential\s+earnings?\b|\bsold\s+(?:with|as|fully|furnished)\b/i;
 const SALE_DATES = /\b(?:for sale|buy|buying|purchase|open house|viewings?)\b/i;
 
 /** True when the text asks for or offers a stay by the night, or names a date span of a month or less ("Dec 20-28th"). */
-export function readsAsShortStay(text: string): boolean {
+export function readsAsShortStay(raw: string): boolean {
+  // "Nightly security" is a service, and a sale post that quotes nightly earnings is a listing, not a stay.
+  const text = raw.replace(NIGHTLY_SERVICE, " ");
+  if (SOLD_POST.test(text)) return false;
   if (NIGHTLY.test(text)) return true;
   // A date span in a sale post is an open house or a closing date, not a stay.
   if (SALE_DATES.test(text)) return false;
