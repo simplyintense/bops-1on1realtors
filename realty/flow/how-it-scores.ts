@@ -12,7 +12,7 @@ import {
   type Band,
   type Scored,
 } from "./automatch.ts";
-import { FURNISHING_LABELS, FURNISHING_MISMATCH_PENALTY, furnishingMismatchPenalty, type FurnishKind } from "./furnishing.ts";
+import { FURNISHING_LABELS, FURNISHING_MISMATCH_PENALTY, FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, type FurnishKind } from "./furnishing.ts";
 import { PRICE_BAND } from "./live-match.ts";
 import type { Listing } from "./source.ts";
 
@@ -121,7 +121,7 @@ export function scoreFactors(): ScoreFactor[] {
       id: "kind",
       label: "Property type",
       points: WEIGHT.kind,
-      detail: `The kind of place agrees, or the request does not name a type: ${pointsWord(WEIGHT.kind)}. A mismatch scores 0. “TH” is read as townhouse.`,
+      detail: `The kind of place agrees: ${pointsWord(WEIGHT.kind)}. A mismatch scores 0. A typeless request that names bedrooms is treated as residential, so it will not match a commercial listing; a typeless request with no bedroom count is not kind-checked and still gets these points. “TH” is read as townhouse.`,
     },
     {
       id: "recency",
@@ -193,6 +193,8 @@ export function workedExamples(): WorkedExample[] {
     now,
     driveMinutes: 10,
   });
+  const capped = scorePair(sampleAsk(), sampleListing({ id: "how-it-scores-3", title: "2 bed apartment, Westmoorings", furnishing: "UF" }), { areaRelation: "same", now });
+  const flexible = scorePair(sampleAsk(), sampleListing({ id: "how-it-scores-4", title: "2 bed apartment, Westmoorings", furnishing: "UF", furnishingFlexible: true }), { areaRelation: "same", now });
   return [
     {
       id: "same-ff",
@@ -209,6 +211,22 @@ export function workedExamples(): WorkedExample[] {
       listing: "2 bed apartment in Glencoe (nearby), listed at TT$8,500, unfurnished.",
       result: mismatch,
       band: bandOf(mismatch.score),
+    },
+    {
+      id: "ff-uf-cap",
+      title: "A furnishing mismatch cannot be a strong match",
+      ask: "2 bed apartment in Westmoorings, budget TT$9,000, fully furnished, posted today.",
+      listing: "2 bed apartment in Westmoorings, listed at TT$8,500, unfurnished.",
+      result: capped,
+      band: bandOf(capped.score),
+    },
+    {
+      id: "ff-uf-flexible",
+      title: "The same listing, marked willing to furnish",
+      ask: "2 bed apartment in Westmoorings, budget TT$9,000, fully furnished, posted today.",
+      listing: "2 bed apartment in Westmoorings, listed at TT$8,500, unfurnished, owner willing to furnish.",
+      result: flexible,
+      band: bandOf(flexible.score),
     },
   ];
 }
@@ -233,15 +251,20 @@ export function howItScoresGuide(): HowItScoresGuide {
     recency: RECENCY_TIERS.map(([maxDays, points]) => ({ maxDays, points })),
     noPenalty: [
       furnishingNoPenaltyLine(),
+      `A furnished or FFE request against an unfurnished rental (or the other way around) loses ${pointsWord(hardMismatch)}, and the score cannot reach a strong match (it is capped at ${FURNISHING_MISMATCH_SCORE_CAP}). A listing marked “furnishing flexible” (the owner is willing to furnish or unfurnish) takes no furnishing penalty and no cap.`,
       "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty.",
-      "A request that does not name a property type still gets the type points.",
     ],
     teachAndFeedback: [
       "Places and nearby pairs taught on the Teach page are used when Auto-Match decides whether a listing is in the same area or nearby, including a taught drive time on a nearby pair.",
       `If an agent marks a match “not a fit” because the area is wrong, later nearby pairs of those two areas drop from ${pointsWord(nearbyPoints)} to ${pointsWord(NEARBY_WRONG_AREA_POINTS)} and the score is worked out again. A same-area pair is not changed.`,
-      "If an agent marks a listing unavailable, that listing is left out of matches until it is re-listed (its price, beds, type or CRM id changes, or it leaves the active list).",
+      "If an agent marks a listing unavailable (including a WhatsApp or market listing), that listing is left out of matches. A 1on1 listing stays out until it is re-listed (its price, beds, type or CRM id changes, or it leaves the active list).",
       "If a client is not interested, only that request and that listing are dropped. The listing can still match other requests, and the request can still match other listings.",
-      "Other outcome reasons are stored and shown on Teach; they do not change the score.",
+      "If the type or size is wrong, later requests on that listing with the same type and bedroom count are also dropped.",
+      "If the client is already with another agent, or with another 1on1 agent, later similar requests (same person or a near-duplicate message) on that listing are dropped.",
+      "If the listing is over budget, later similar requests on that listing whose budget still does not cover the price are dropped.",
+      "If the client is unreachable, later similar requests from the same person are dropped. A different person asking for the same thing can still match.",
+      "The same WhatsApp request posted in more than one group, or posted again within two weeks, is treated as one request. Once a listing is marked Contacted, Viewing booked, Already in touch, or Closed, later similar requests on that listing (same person, or a near-duplicate message) are not sent as a new alert.",
+      "When the person asking is a 1on1 agent, the match is tagged on the Auto-Match page and is not emailed as an alert.",
     ],
     nearbyWrongAreaPoints: NEARBY_WRONG_AREA_POINTS,
     glossary: scoringGlossary(),

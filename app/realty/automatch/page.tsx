@@ -186,6 +186,7 @@ function PairCard({ r }: { r: AutomatchRow }) {
         <p className="rt-muted text-sm">
           From {a.senderName ?? "unnamed"} · {a.senderPhone}
         </p>
+        {r.ourAgent ? <p className="rt-chip mt-2 inline-flex text-xs">1on1 agent</p> : null}
         {a.postId ? (
           <Link href={`/realty/posts/${a.postId}`} className="rt-link text-sm">
             Stored post

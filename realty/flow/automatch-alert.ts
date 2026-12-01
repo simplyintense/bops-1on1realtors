@@ -1,3 +1,4 @@
+import { ALERT_REPLY_FOOTER, alertReplyEnabled } from "./automatch-alert-reply.ts";
 import { bandOf } from "./automatch.ts";
 import { digestRows, escapeHtml, publicBaseUrl, DEFAULT_PUBLIC_URL } from "./admin-digest.ts";
 import { dayKeyAst, longDateAst, shortDateTimeAst, timeAst12 } from "./ast-time.ts";
@@ -153,6 +154,8 @@ export type AutoMatchAlert = {
   ageDays: number | null;
   listingTitle: string;
   score: number;
+  /** Per-alert Reply-To (reply subdomain token) when email replies are on; otherwise omitted. */
+  replyTo?: string;
 };
 
 export type AlertBuildOpts = {
@@ -170,6 +173,10 @@ export type AlertBuildOpts = {
   allowlist?: readonly string[];
   /** When true, the aged-lead heads-up is included even if the request is 14 days old or newer. */
   oneShot?: boolean;
+  /** When true, the body tells the agent they can reply with an outcome (only if receiving is actually enabled). */
+  replyEnabled?: boolean;
+  /** Per-alert Reply-To, when receiving is on. */
+  replyTo?: string;
 };
 
 /** The From display name and whether the body is attributed to Miles. */
@@ -548,7 +555,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     publicUrl: publicListingUrl(r.listing.url),
     message,
     waUrl,
-    footer: alertFooter(isOffice),
+    footer: o.replyEnabled ? `${alertFooter(isOffice)} ${ALERT_REPLY_FOOTER}` : alertFooter(isOffice),
   };
   return {
     to,
@@ -571,6 +578,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     ageDays,
     listingTitle,
     score: r.score,
+    ...(o.replyTo ? { replyTo: o.replyTo } : {}),
   };
 }
 
@@ -812,6 +820,7 @@ export function alertOptsFromEnv(env: Env, now: Date, extra: { statuses: readonl
     cc: alertCc(env),
     bcc: alertBcc(env),
     allowlist: alertAllowlist(env),
+    replyEnabled: alertReplyEnabled(env),
   };
 }
 

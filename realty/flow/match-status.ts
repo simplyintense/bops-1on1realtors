@@ -35,9 +35,16 @@ export const FEEDBACK_REASONS = [
   "client-unreachable",
   "listing-unavailable",
   "already-with-another-agent",
+  "another-1on1-agent",
   "other",
 ] as const;
 export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+/** Listing keys an agent marked unavailable (CRM, WhatsApp or market). Those listings should stop matching. */
+export function unavailableListingKeys(rows: readonly { listingKey: string; reason?: FeedbackReason }[]): Set<string> {
+  return new Set(rows.filter((r) => r.reason === "listing-unavailable").map((r) => r.listingKey));
+}
+
 
 export const REASON_LABEL: Record<FeedbackReason, string> = {
   "wrong-area": "Wrong area",
@@ -47,6 +54,7 @@ export const REASON_LABEL: Record<FeedbackReason, string> = {
   "client-unreachable": "Client unreachable",
   "listing-unavailable": "Listing unavailable or sold",
   "already-with-another-agent": "Already working with another agent",
+  "another-1on1-agent": "Another 1on1 agent",
   other: "Other",
 };
 
@@ -64,7 +72,21 @@ export const REASON_NOTE_MAX = 280;
  * Bops knows them): the listing's title, the ask's area and the listing's area (null when unknown), and the listing's
  * fingerprint (agent-feedback.ts listingFingerprint) at that time, for the "re-listed" check.
  */
-export type FeedbackContext = { title: string; askArea: string | null; listingArea: string | null; fingerprint: string };
+export type FeedbackContext = {
+  title: string;
+  askArea: string | null;
+  listingArea: string | null;
+  fingerprint: string;
+  /** Optional demand identity, so later similar asks can be suppressed from the stored outcome. */
+  askSender?: string | null;
+  askText?: string | null;
+  askBeds?: number | null;
+  askBedsMax?: number | null;
+  askType?: string | null;
+  askListingType?: "sale" | "rent" | null;
+  askBudget?: number | null;
+  askCurrency?: string | null;
+};
 
 /** A request id as the desk shows it: 24 lowercase hex characters (realty/node/periskope-store.ts requestIdOf). */
 export const REQUEST_ID = /^[0-9a-f]{24}$/;
@@ -130,7 +152,7 @@ export function applyStatus(rows: readonly StatusRow[], c: StatusChange): { rows
     at: c.at,
     ...(reason ? { reason } : {}),
     ...(note ? { note } : {}),
-    ...(reason && c.context ? { context: c.context } : {}),
+    ...(c.context ? { context: c.context } : {}),
   };
   return { rows: cur ? rows.map((r, j) => (j === i ? row : r)) : [...rows, row], changed: true };
 }

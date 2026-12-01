@@ -1,12 +1,13 @@
 import type { AreaKnowledgeIndex } from "./area-knowledge.ts";
 import { areaKey, parseRegion, type AreaMatch, type AreaResolver } from "./areas.ts";
 import { areasForMatch, isCentralAreaGroup } from "../extract.ts";
-import { sameDemandAsk, type AskFacts } from "./ask-match.ts";
+import { type AskFacts } from "./ask-match.ts";
 import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
-import { furnishingMismatchPenalty } from "./furnishing.ts";
+import { sameDemandIdentity, demandIdentityOf } from "./demand-identity.ts";
+import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import type { Listing } from "./source.ts";
 
 /**
@@ -22,12 +23,15 @@ import type { Listing } from "./source.ts";
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
  * The parts add up to at most 100 and the score is their rounded sum. On a rental, a furnished/FFE vs unfurnished mismatch
- * (either direction) then takes off 15 (FURNISHING_MISMATCH_PENALTY). FF and FFE score the same both ways. Semi-furnished,
- * flexible, unknown or null, same-state, and sales are unchanged.
+ * (either direction) then takes off 15 (FURNISHING_MISMATCH_PENALTY), and the score is capped below strong
+ * (FURNISHING_MISMATCH_SCORE_CAP, 74) so it cannot be emailed as a strong match. A listing marked furnishing-flexible
+ * (willing to furnish or unfurnish) takes no penalty and no cap. FF and FFE score the same both ways. Semi-furnished,
+ * flexible, unknown or null, same-state, and sales are unchanged. A typeless ask that names bedrooms is treated as
+ * residential and will not match a commercial listing.
  * Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
- * One sender's near-identical asks (sameDemandAsk) that hit the same listing are one row: the best score stands (tie: the newer
- * ask), and the posts add up (foldSameSenderPairs).
+ * Near-identical asks that hit the same listing are one row (same sender, or near-identical text when the sender is
+ * missing): the best score stands (tie: the newer ask), and the posts add up (foldSameSenderPairs).
  *
  * Portable: no node:*, no next, no bare process.
  */
@@ -79,6 +83,8 @@ export type AutomatchAsk = {
   postedAt?: string;
   sender?: string;
   posts?: number;
+  /** The WhatsApp message text, used to fold a cross-group repost when the sender is missing. */
+  text?: string;
 };
 
 export type AreaRelation = "same" | "nearby";
@@ -103,7 +109,7 @@ export function askBudgetLabel(budget: number, currency: string): string {
  */
 export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null }): Scored {
   const cur = ask.currency;
-  const askCategory = categoryOfRequest(ask.type);
+  const askCategory = categoryOfRequest(ask.type, ask.beds);
 
   // Both prices in TTD (fx.ts), so a USD ask and a TTD listing compare, and the other way round.
   const lp = listingTtd(l);
@@ -162,10 +168,18 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   }
 
   const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points };
-  const furnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
-  const reason = [area.text, beds.text, price.text, recency.text, furnish.text].filter((s): s is string => s != null).join(", ");
+  const flexible = listingIsFurnishingFlexible(l);
+  const rawFurnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
+  const furnish = flexible && rawFurnish.points > 0 ? { points: 0, text: "furnishing flexible (no penalty)" } : rawFurnish;
+  const bits = [area.text, beds.text, price.text, recency.text, furnish.text];
+  let score = Math.min(100, Math.max(0, totalScore(parts) - furnish.points));
+  if (furnish.points > 0 && score > FURNISHING_MISMATCH_SCORE_CAP) {
+    score = FURNISHING_MISMATCH_SCORE_CAP;
+    bits.push("furnishing mismatch cannot reach a strong match");
+  }
+  const reason = bits.filter((s): s is string => s != null).join(", ");
   return {
-    score: Math.min(100, Math.max(0, totalScore(parts) - furnish.points)),
+    score,
     reason,
     parts,
   };
@@ -266,18 +280,21 @@ async function resolveAll(areas: AreaResolver, names: readonly string[]): Promis
   await Promise.all(Array.from({ length: Math.min(AREA_LOOKUPS_AT_ONCE, queue.length) }, worker));
 }
 
+function identityOfAsk(a: AutomatchAsk) {
+  return demandIdentityOf(askFactsOf(a), { sender: a.sender, text: a.text, at: a.postedAt ?? a.lastSeenAt });
+}
+
 /**
- * Folds one sender's near-identical asks that hit the same listing into one row. Input is best first (automatchPairs order), so the
- * first pair of a group is the best score and, on a tie, the newer ask; its posts are the sum of the group's posts. Asks with no
- * sender are never folded.
+ * Folds near-identical asks that hit the same listing into one row: the same sender, or near-identical text (a
+ * cross-group repost with a missing sender). Input is best first (automatchPairs order), so the first pair of a
+ * group is the best score and, on a tie, the newer ask; its posts are the sum of the group's posts.
  */
 export function foldSameSenderPairs(pairs: readonly AutomatchPair[]): AutomatchGroup[] {
   const out: AutomatchGroup[] = [];
   for (const p of pairs) {
     const posts = p.ask.posts ?? 1;
-    const hit = p.ask.sender
-      ? out.find((g) => g.listing.id === p.listing.id && g.ask.sender === p.ask.sender && sameDemandAsk(askFactsOf(g.ask), askFactsOf(p.ask)))
-      : undefined;
+    const ident = identityOfAsk(p.ask);
+    const hit = out.find((g) => g.listing.id === p.listing.id && sameDemandIdentity(identityOfAsk(g.ask), ident, undefined, { window: false }));
     if (hit) hit.posts += posts;
     else out.push({ ...p, posts });
   }
@@ -344,6 +361,7 @@ export function askOf(d: DemandRow): AutomatchAsk | null {
     ...(d.firstSentAt ? { postedAt: d.firstSentAt } : {}),
     ...(d.senderPhone ? { sender: d.senderPhone } : {}),
     ...(d.timesSeen != null ? { posts: d.timesSeen } : {}),
+    ...((d.originalText ?? "").trim() ? { text: (d.originalText ?? "").trim() } : {}),
   };
 }
 

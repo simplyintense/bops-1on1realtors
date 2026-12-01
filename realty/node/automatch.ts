@@ -4,6 +4,8 @@ import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
+import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
+import { isOurAgentAsk } from "../flow/demand-identity.ts";
 import { agentAssignmentCounts, agentIdOf, applyOwnerAgentFilter, parseOwnerAgentFilter, recountBands, scopeAutomatchPairs, type AgentAssignmentCount } from "../flow/automatch-scope.ts";
 import { listingTypeWord } from "../flow/listing-title.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
@@ -40,6 +42,8 @@ export type AutomatchRow = {
   score: number;
   band: Band;
   reason: string;
+  /** The WhatsApp sender is a 1on1 agent: tagged on the page, not emailed as an alert. */
+  ourAgent?: boolean;
   ask: AutomatchAskRow;
   listing: {
     title: string;
@@ -156,11 +160,13 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
     const m = byId.get(askId)?.messageIds[0];
     return m ? requestIdOf(m) : null;
   };
-  const learned = learnFromFeedback(scored, new PeriskopeStore(root).matchStatuses(), postIdOf);
+  const statuses = new PeriskopeStore(root).matchStatuses();
+  const learned = learnFromFeedback(scored, statuses, postIdOf);
+  const further = applyFurtherFeedback(learned, statuses, postIdOf);
   const names = new Map<number, string>(agents.flatMap((a) => (a.name ? [[a.id, a.name] as const] : [])));
-  const groups = foldSameSenderPairs(learned);
-  const dedupe = dedupeCounts(learned);
-  const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId.get(p.ask.id), names));
+  const groups = foldSameSenderPairs(further);
+  const dedupe = dedupeCounts(further);
+  const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId.get(p.ask.id), names, agents));
   return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents, listings: crm.listings, demand };
 }
 
@@ -175,18 +181,21 @@ function areasOf(root: string, env: Env, fetcher: typeof fetch | undefined, taug
   return areaCache.resolver;
 }
 
-function rowOf(p: AutomatchGroup, d: SearchRow | undefined, names: Map<number, string>): AutomatchRow {
+function rowOf(p: AutomatchGroup, d: SearchRow | undefined, names: Map<number, string>, agents: readonly SeamAgent[] = []): AutomatchRow {
   const holder = p.listing.agentId > 0 ? p.listing.agentId : null;
+  const senderPhone = d?.senderPhone ?? p.ask.sender ?? "";
+  const ourAgent = isOurAgentAsk({ sender: p.ask.sender, senderPhone, firm: d?.firm ?? null, senderName: d?.senderName ?? null }, agents);
   return {
     score: p.score,
     posts: p.posts,
     band: bandOf(p.score) ?? "fair",
     reason: p.reason,
+    ourAgent,
     ask: {
       ...p.ask,
       senderName: d?.senderName ?? null,
       firm: d?.firm ?? null,
-      senderPhone: d?.senderPhone ?? "",
+      senderPhone,
       postId: d?.messageIds[0] ? requestIdOf(d.messageIds[0]) : null,
       originalText: d?.originalText ?? null,
     },

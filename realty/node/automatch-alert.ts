@@ -32,6 +32,9 @@ import { shortListingTitle } from "../flow/listing-title.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import type { SeamAgent } from "../flow/crm-seam.ts";
 import { hasResendKey, resendApiKey, resendInputOf, sendResendEmail, type SendFetch } from "./automatch-alert-resend.ts";
+import { replyToForAlert } from "./automatch-alert-reply.ts";
+import { digestRows, foldedAlertSiblings } from "../flow/admin-digest.ts";
+import { bandOf } from "../flow/automatch.ts";
 
 /**
  * Auto-Match Alert loader and live dispatcher (realty/flow/automatch-alert.ts builds each email;
@@ -46,6 +49,8 @@ export type AlertLoad = {
   alerts: AutoMatchAlert[];
   plan: ReturnType<typeof planAlertDispatch>;
   flip: ReturnType<typeof flipReport>;
+  /** Same-demand siblings and both-sides-1on1 matches: record as suppressed, never email. */
+  recordSuppressed: AlertSentRow[];
   enabled: boolean;
   sendExisting: boolean;
   sending: boolean;
@@ -67,6 +72,10 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const opts = alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test });
   const inputs = result.pairs.map((p) => asInput(p, agents));
   const alerts = buildAutoMatchAlerts(inputs, opts);
+  for (const a of alerts) {
+    const replyTo = replyToForAlert(a, env);
+    if (replyTo) a.replyTo = replyTo;
+  }
   const sent = store.automatchAlertSentRows();
   const enabled = alertEnabled(env);
   const sendExisting = alertSendExisting(env);
@@ -74,10 +83,17 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const plan = planAlertDispatch(alerts, sent, { enabled, sendExisting, holdKeys });
   const state = alertSendState(env);
   const hasTransport = hasResendKey(env);
+  const kept = digestRows(inputs, opts.statuses);
+  const siblings = foldedAlertSiblings(inputs, kept, opts.statuses);
+  const ourAgent = inputs.flatMap((r) =>
+    r.ourAgent && bandOf(r.score) === "strong" && r.ask.postId ? [{ requestId: r.ask.postId, listingKey: r.listingKey }] : [],
+  );
+  const recordSuppressed: AlertSentRow[] = [...siblings, ...ourAgent].map((r) => ({ ...r, at: now.toISOString(), kind: "suppressed" as const }));
   return {
     alerts,
     plan,
     flip: flipReport(alerts, sent, holdKeys),
+    recordSuppressed,
     enabled,
     sendExisting,
     sending: enabled && hasTransport,
@@ -100,7 +116,10 @@ export async function syncAutoMatchAlerts(o: AutomatchOpts & { fetch?: SendFetch
   const loaded = await loadAutoMatchAlerts({ ...o, env, root, now });
   const store = new PeriskopeStore(root);
   const at = now.toISOString();
-  const suppress: AlertSentRow[] = loaded.plan.suppress.map((a) => ({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "suppressed" }));
+  const suppress: AlertSentRow[] = [
+    ...loaded.plan.suppress.map((a) => ({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "suppressed" as const })),
+    ...loaded.recordSuppressed.map((r) => ({ ...r, at })),
+  ];
   const added = store.recordAutomatchAlertSent(suppress);
   let sent = 0;
   let failed = 0;
@@ -245,7 +264,7 @@ export async function deliverAlerts(
   const sleep = o.sleep ?? defaultSleep;
   const gapMs = o.gapMs ?? ALERT_SEND_GAP_MS;
   const from = alertFromHeader(o.env);
-  const replyTo = alertReplyTo(o.env);
+  const defaultReplyTo = alertReplyTo(o.env);
   const at = o.now.toISOString();
   let sent = 0;
   let failed = 0;
@@ -257,7 +276,7 @@ export async function deliverAlerts(
     let result: Awaited<ReturnType<typeof sendResendEmail>> | undefined;
     for (let attempt = 0; attempt <= ALERT_SEND_RETRIES; attempt++) {
       result = await sendResendEmail(
-        resendInputOf(a, { from, replyTo, idempotencyKey: alertIdempotencyKey(a.requestId, a.listingKey) }),
+        resendInputOf(a, { from, replyTo: a.replyTo ?? defaultReplyTo, idempotencyKey: alertIdempotencyKey(a.requestId, a.listingKey) }),
         { apiKey, fetch: fetchImpl },
       );
       lastSentAt = Date.now();
