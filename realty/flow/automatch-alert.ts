@@ -144,6 +144,8 @@ export type AutoMatchAlert = {
   html: string;
   requestId: string;
   listingKey: string;
+  /** Every post id the row folds (its representative's included): a sent or suppressed record under any of them counts as handled. */
+  foldedPostIds?: string[];
   /** Readable E.164-style number, or null when none is usable. */
   phoneText: string | null;
   tel: string | null;
@@ -570,6 +572,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     html: renderHtml(view),
     requestId,
     listingKey: r.listingKey,
+    foldedPostIds: r.foldedPostIds ?? [requestId],
     phoneText,
     tel,
     waUrl,
@@ -712,6 +715,17 @@ export type AlertSentRow = { requestId: string; listingKey: string; at: string; 
 
 export const alertKey = (r: { requestId: string; listingKey: string }): string => `${r.requestId}|${r.listingKey}`;
 
+/**
+ * The persisted record that handles an alert: its own key, else the key under any post id it folds (a repost that was the
+ * representative before, so a changed representative is not emailed again for the same listing). A sent record wins over a
+ * suppressed one.
+ */
+function priorOf(a: { requestId: string; listingKey: string; foldedPostIds?: string[] }, byKey: ReadonlyMap<string, AlertSentRow>): AlertSentRow | undefined {
+  const keys = [alertKey(a), ...(a.foldedPostIds ?? []).map((id) => alertKey({ requestId: id, listingKey: a.listingKey }))];
+  const found = keys.map((k) => byKey.get(k)).filter((r): r is AlertSentRow => r != null);
+  return found.find((r) => r.kind === "sent") ?? found[0];
+}
+
 export type AlertPlan = {
   /** Would be emailed, then recorded as sent. */
   send: AutoMatchAlert[];
@@ -740,7 +754,7 @@ export function planAlertDispatch(
   const skip: AutoMatchAlert[] = [];
   const hasBaseline = sent.length > 0;
   for (const a of alerts) {
-    const prev = byKey.get(alertKey(a));
+    const prev = priorOf(a, byKey);
     if (prev?.kind === "sent") {
       skip.push(a);
       continue;
@@ -783,7 +797,7 @@ export function planOneShotSend(
   for (const a of alerts) {
     const key = alertKey(a);
     if (seen.has(key)) continue;
-    const prev = byKey.get(key);
+    const prev = priorOf(a, byKey);
     if (prev?.kind === "sent") continue;
     if (prev?.kind === "suppressed" || review.has(key)) {
       seen.add(key);

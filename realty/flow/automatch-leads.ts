@@ -34,6 +34,10 @@ export type LeadInput = {
   listingKey: string;
   /** The WhatsApp sender is a 1on1 agent: shown on the page, not emailed as an alert. */
   ourAgent?: boolean;
+  /** How many asks the row folds ("asked N times"), when the row has it. Missing is 1. */
+  asked?: number;
+  /** Every post id the row folds, the representative's own included. A mark or an alert under any of them is this row's. */
+  foldedPostIds?: string[];
   ask: {
     /** The ask's request id (requestIdOf of its first message), or null when it has none (no card then). */
     postId: string | null;
@@ -94,6 +98,10 @@ export type LeadCardView = {
   requestId: string;
   listingKey: string;
   score: number;
+  /** How many asks this card's row folds (1 when none): "Asked N times" on the group when more than 1. */
+  asked: number;
+  /** The holding agent's CRM id, or null for the office. The group key on the desk, with the ask. */
+  agentId: number | null;
   /** The ask in plain words, e.g. "Looking to buy a 3-bed townhouse in Maraval, around TT$4.3m". */
   ask: string;
   sender: { name: string | null; firm: string | null; phone: string };
@@ -112,22 +120,52 @@ export type LeadCardView = {
   follow: FollowUp | null;
 };
 
+/** One ask's cards for one agent (or the office): the desk's header is shown once, then one sub-block per listing. */
+export type LeadGroupView = {
+  /** requestId and the listing agent (or "office"): one group per ask per agent. */
+  key: string;
+  requestId: string;
+  /** The group's cards, best score first. cards[0] is the group's best, and its ask, sender and asked count head the group. */
+  cards: LeadCardView[];
+};
+
 export type LeadsView = {
   cards: LeadCardView[];
+  /** The same cards grouped by ask and listing agent (groupLeadCards), in the order of each group's best card. */
+  groups: LeadGroupView[];
   /** Cards hidden as not a fit or closed (0 when "Show hidden" is on). */
   hidden: number;
   /** Alerted cards with no outcome, among the cards this viewer may see. Counted even when the Needs attention filter is off. */
   attention: number;
 };
 
+/**
+ * Groups cards by ask and listing agent: one group per (requestId, agentId, or "office" when unassigned). Groups come in the order
+ * of their best card (the input's order, best first), and each group's cards are best score first. Pure.
+ */
+export function groupLeadCards(cards: readonly LeadCardView[]): LeadGroupView[] {
+  const byKey = new Map<string, LeadCardView[]>();
+  for (const c of cards) {
+    const key = `${c.requestId}|${c.agentId ?? "office"}`;
+    const list = byKey.get(key);
+    if (list) list.push(c);
+    else byKey.set(key, [c]);
+  }
+  return [...byKey].map(([key, list]) => ({ key, requestId: list[0]?.requestId ?? "", cards: [...list].sort((a, b) => b.score - a.score) }));
+}
+
 /** Keys of Auto-Match alerts that were actually sent (kind "sent"), as `requestId|listingKey`. */
 export function sentAlertKeys(rows: readonly { requestId: string; listingKey: string; kind: string }[]): Set<string> {
   return new Set(rows.filter((r) => r.kind === "sent").map((r) => `${r.requestId}|${r.listingKey}`));
 }
 
-/** Needs attention: the alert for this pair went out, and nobody has marked an outcome. */
-export function needsAttentionOf(requestId: string, listingKey: string, follow: FollowUp | null, alerted: ReadonlySet<string>): boolean {
-  return follow == null && alerted.has(`${requestId}|${listingKey}`);
+/**
+ * Needs attention: an alert for this pair went out under any of its post ids (requestIds: the representative's, then the folded
+ * reposts'), and nobody has marked an outcome.
+ */
+export function needsAttentionOf(requestIds: string | readonly string[], listingKey: string, follow: FollowUp | null, alerted: ReadonlySet<string>): boolean {
+  const ids = typeof requestIds === "string" ? [requestIds] : requestIds;
+  return follow == null && ids.some((id) => alerted.has(`${id}|${listingKey}`));
 }
 
 /* ---------------- Words ---------------- */
@@ -328,14 +366,21 @@ export function leadsView(
   let attention = 0;
   const alerted = o.alerted ?? new Set<string>();
   const followsByRequest = new Map<string, Record<string, FollowUp>>();
+  const followsOf = (id: string): Record<string, FollowUp> => {
+    let f = followsByRequest.get(id);
+    if (!f) followsByRequest.set(id, (f = followUpsOf(o.statuses, id)));
+    return f;
+  };
   for (const r of rows) {
     if (bandOf(r.score) !== "strong" || !r.ask.postId) continue;
     if (!canSeeLead(o, r.listing.agentId)) continue;
     const requestId = r.ask.postId;
-    if (!followsByRequest.has(requestId)) followsByRequest.set(requestId, followUpsOf(o.statuses, requestId));
-    const follow = followsByRequest.get(requestId)?.[r.listingKey] ?? null;
-    if (needsAttentionOf(requestId, r.listingKey, follow, alerted)) attention += 1;
-    if (o.attention && !needsAttentionOf(requestId, r.listingKey, follow, alerted)) continue;
+    // The representative's post id first, then every post the row folds: a repost's mark or alert counts for the row.
+    const ids = [...new Set([requestId, ...(r.foldedPostIds ?? [])])];
+    const follow = ids.map((id) => followsOf(id)[r.listingKey]).find((f): f is FollowUp => f != null) ?? null;
+    const attends = needsAttentionOf(ids, r.listingKey, follow, alerted);
+    if (attends) attention += 1;
+    if (o.attention && !attends) continue;
     if (isHidden(follow ?? undefined) && !o.showHidden) {
       hidden += 1;
       continue;
@@ -347,6 +392,8 @@ export function leadsView(
       requestId,
       listingKey: r.listingKey,
       score: r.score,
+      asked: r.asked ?? 1,
+      agentId: r.listing.agentId,
       ask: askLine(r.ask),
       sender: { name: r.ask.senderName, firm: r.ask.firm, phone: r.ask.senderPhone },
       listing: { title: shortListingTitle(r.listing), url: r.listing.url, price: listingPriceText(r.listing, r.ask.listingType), agent: r.listing.agentId == null ? "Office" : (r.listing.agentName ?? "Agent") },
@@ -360,5 +407,5 @@ export function leadsView(
       follow,
     });
   }
-  return { cards, hidden, attention };
+  return { cards, groups: groupLeadCards(cards), hidden, attention };
 }

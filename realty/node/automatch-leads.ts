@@ -70,7 +70,8 @@ async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean 
 export async function leadAccess(requestId: string, listingKey: string, o: LeadOptions): Promise<{ row: AutomatchRow; allowed: boolean } | null> {
   const env = o.env ?? runtimeEnv();
   const { result, agents } = await automatchRun({ ...o, env });
-  const row = result.pairs.find((p) => bandOf(p.score) === "strong" && p.ask.postId === requestId && p.listingKey === listingKey);
+  // A request folded into another row (a repost) still finds its lead: its own post id is in the row's foldedPostIds.
+  const row = result.pairs.find((p) => bandOf(p.score) === "strong" && (p.ask.postId === requestId || p.foldedPostIds.includes(requestId)) && p.listingKey === listingKey);
   if (!row) return null;
   const owner = ownerAllowed(o.email, env);
   const agentId = agentIdOf(o.email, agents);

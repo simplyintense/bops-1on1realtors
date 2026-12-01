@@ -292,8 +292,19 @@ export function listingTypeFromCrm(v: string | null): ListingType | null {
 export function statusOf(v: unknown): Listing["status"] {
   const s = (str(v) ?? "").toLowerCase().replace(/[-_\s]+/g, " ");
   if (["sold", "rented", "let"].includes(s)) return "sold";
-  if (["withdrawn", "unavailable", "off market"].includes(s)) return "withdrawn";
+  if (["withdrawn", "unavailable", "off market", "on hold", "under offer", "under contract"].includes(s)) return "withdrawn";
   return "active";
+}
+
+/** "Currently rented", "currently let" and "tenanted" mean a listing still for sale or rent, so they are not unavailable. */
+const STILL_AVAILABLE = /\b(?:currently\s+rented|currently\s+let|tenanted)\b/gi;
+
+/**
+ * True when a listing's title says it is not available now: on hold, under offer, under contract, sold or rented. A sale listing that
+ * is currently rented or tenanted is still for sale, so those words don't count. Pure. Automatch leaves such listings out.
+ */
+export function listingTitleUnavailable(title: string | null | undefined): boolean {
+  return /\b(?:on\s+hold|under\s+(?:offer|contract)|sold|rented)\b/i.test((title ?? "").replace(STILL_AVAILABLE, " "));
 }
 
 const currencyOf = (v: unknown): Currency => ((str(v) ?? "").toUpperCase() === "USD" ? "USD" : "TTD");

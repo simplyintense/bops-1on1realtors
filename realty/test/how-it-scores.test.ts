@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AREAS, DEVELOPMENTS, findAreas, findBudget, findInterest } from "../extract.ts";
 import { NEARBY_WRONG_AREA_POINTS } from "../flow/agent-feedback.ts";
-import { AREA_IN_REGION, FAIR, RECENCY_TIERS, STRONG, WEIGHT, scorePair, totalScore } from "../flow/automatch.ts";
+import { AREA_IN_REGION, FAIR, KIND_MISMATCH_PENALTY, RECENCY_TIERS, STRONG, WEIGHT, scorePair, totalScore } from "../flow/automatch.ts";
 import { FURNISHING_LABELS, FURNISHING_MISMATCH_PENALTY, furnishingMismatchPenalty, parseFurnishing } from "../flow/furnishing.ts";
 import { FURNISHING_GLOSSARY_PARSE, howItScoresGuide, sampleBudget, sampleType, workedExamples } from "../flow/how-it-scores.ts";
 import { PRICE_BAND } from "../flow/live-match.ts";
@@ -41,6 +41,9 @@ test("the guide's thresholds, weights and penalties are the live scoring constan
   assert.equal(ffeVsFf, 0);
   assert.equal(ffVsFfe, 0);
   assert.deepEqual(g.furnishing.labels, FURNISHING_LABELS);
+  assert.deepEqual(g.kindMismatch, { penalty: KIND_MISMATCH_PENALTY });
+  assert.equal(KIND_MISMATCH_PENALTY, 30);
+  assert.ok(g.noPenalty.some((line) => line.includes(`loses ${KIND_MISMATCH_PENALTY} points`) && !line.includes("capped")), "one line on the kind penalty, with no cap");
   assert.deepEqual(g.recency, RECENCY_TIERS.map(([maxDays, points]) => ({ maxDays, points })));
   assert.equal(g.nearbyWrongAreaPoints, NEARBY_WRONG_AREA_POINTS);
   assert.equal(g.factors.find((f) => f.id === "area")?.detail.includes(String(WEIGHT.area / 2)), true);

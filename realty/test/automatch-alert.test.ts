@@ -657,6 +657,24 @@ test("dispatch is idempotent: each match is emailed at most once, and flipping t
   assert.equal(alertKey(a), `${RID_A}|${KEY_A}`);
 });
 
+test("a folded repost that becomes the representative is not emailed again for the same listing; another listing still is", () => {
+  const RID_NEW = "dddddddddddddddddddddddd";
+  const sentOld = [{ requestId: RID_A, listingKey: KEY_A, at: NOW.toISOString(), kind: "sent" as const }];
+  // The same listing, now represented by a new post; the old representative (RID_A, which the row still folds) was emailed.
+  const row = buildAutoMatchAlert(ROW({ foldedPostIds: [RID_NEW, RID_A] }, { postId: RID_NEW }), BASE_OPTS);
+  assert.equal(row.requestId, RID_NEW);
+  assert.deepEqual(row.foldedPostIds, [RID_NEW, RID_A]);
+  const plan = planAlertDispatch([row], sentOld, { enabled: true, sendExisting: false });
+  assert.equal(plan.send.length, 0, "the sent record under a folded post handles the row");
+  assert.equal(plan.skip.length, 1);
+  const suppressedOld = [{ ...sentOld[0], kind: "suppressed" as const }];
+  assert.equal(planAlertDispatch([row], suppressedOld, { enabled: true, sendExisting: false }).send.length, 0, "a suppressed record handles it too");
+  assert.equal(planOneShotSend([row], sentOld).length, 0, "the one-shot send does not repeat it");
+  // The same new post on a different listing is a new match, so it is still sent.
+  const other = buildAutoMatchAlert(ROW({ foldedPostIds: [RID_NEW], listingKey: KEY_B, score: 82 }, { postId: RID_NEW }, { title: "GLENCOE FLAT", url: URL_B, area: "Glencoe", type: "apartment", beds: 2, price: 8000 }), BASE_OPTS);
+  assert.equal(planAlertDispatch([other], sentOld, { enabled: true, sendExisting: false }).send.length, 1);
+});
+
 test("the one-shot baseline plan emails only previously suppressed rows, and leaves new and already-sent matches alone", () => {
   const a = buildAutoMatchAlert(ROW(), BASE_OPTS);
   const b = buildAutoMatchAlert(ROW({ listingKey: KEY_B, score: 82 }, { postId: RID_B }, { title: "GLENCOE FLAT", url: URL_B, area: "Glencoe", type: "apartment", beds: 2, price: 8000 }), BASE_OPTS);

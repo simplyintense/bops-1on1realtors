@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { GATE_COOKIE, gateConfig, makeSession } from "../../lib/gate.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { matchedAt, isStale, LEAD_STALE_MS, leadCardId, leadMessage, leadsView, canSeeLead, firstNameOf, isCompanyName, waUrlFor, askLine, needsAttentionOf, sentAlertKeys, type LeadInput, type MatchSeenRow } from "../flow/automatch-leads.ts";
+import { matchedAt, isStale, LEAD_STALE_MS, leadCardId, leadMessage, leadsView, canSeeLead, firstNameOf, isCompanyName, waUrlFor, askLine, needsAttentionOf, groupLeadCards, sentAlertKeys, type LeadInput, type MatchSeenRow } from "../flow/automatch-leads.ts";
 import { shortListingTitle, listingTypeWord } from "../flow/listing-title.ts";
 import { applyStatus, isHidden, MATCH_STATUSES, parseStatusPost, STATUS_LABEL, type StatusRow } from "../flow/match-status.ts";
 import type { CrmSeam, SeamAgent } from "../flow/crm-seam.ts";
@@ -418,6 +418,52 @@ test("needs attention is an alert that was sent and still has no outcome; Stale 
 test("the card's wa link is null when the ask has no usable number", () => {
   const v = leadsView([LEAD({}, { senderPhone: "" })], { owner: true, agentId: null, statuses: [], firstSeen: [], now: NOW });
   assert.equal(v.cards[0].waUrl, null);
+});
+
+test("a folded repost's mark counts for the card: the representative's first, else the first folded one; its alert counts for attention", () => {
+  const FOLDED = "eeeeeeeeeeeeeeeeeeeeeeee";
+  const row = LEAD({ foldedPostIds: [RID, FOLDED], asked: 2 });
+  const base = { owner: true, agentId: null, firstSeen: [], now: NOW };
+  const contacted = { status: "contacted" as const, by: DANA, at: NOW.toISOString() };
+  const folded = leadsView([row], { ...base, statuses: [{ requestId: FOLDED, listingKey: KEY, ...contacted }] });
+  assert.equal(folded.cards[0].follow?.status, "contacted", "the folded post's mark carries to the card");
+  assert.equal(folded.cards[0].asked, 2);
+  const both = leadsView([row], { ...base, statuses: [{ requestId: RID, listingKey: KEY, status: "viewing-booked", by: DANA, at: NOW.toISOString() }, { requestId: FOLDED, listingKey: KEY, ...contacted }] });
+  assert.equal(both.cards[0].follow?.status, "viewing-booked", "the representative's own status wins");
+  const alerted = new Set([`${FOLDED}|${KEY}`]);
+  const attention = leadsView([row], { ...base, statuses: [], alerted, attention: true });
+  assert.equal(attention.cards.length, 1, "an alert under a folded post is attention for the row");
+  assert.equal(attention.attention, 1);
+  const cleared = leadsView([row], { ...base, statuses: [{ requestId: FOLDED, listingKey: KEY, ...contacted }], alerted, attention: true });
+  assert.equal(cleared.cards.length, 0, "a mark under the folded post clears it");
+  assert.equal(cleared.attention, 0);
+  assert.equal(leadsView([LEAD()], { ...base, statuses: [] }).cards[0].asked, 1, "no folded count is one ask");
+});
+
+test("the desk's groups: one ask on four of one agent's listings is one group of four; another agent's listing for it is its own group", () => {
+  const RID2 = "ffffffffffffffffffffffff";
+  const at = (n: number, score: number, agentId: number, postId = RID) =>
+    LEAD({ listingKey: `url:https://x.example/${n}`, score }, { postId }, { url: `https://x.example/${n}`, title: `Listing ${n}`, agentId, agentName: agentId === 7 ? "Dana Holder" : "Eve Other" });
+  // Best first, as the rows come: the ask RID on agent 7's four and agent 8's one, and a second ask on agent 7's one.
+  const rows = [at(1, 95, 7), at(2, 93, 8), at(3, 92, 7), at(4, 91, 7, RID2), at(5, 90, 7), at(6, 89, 7)];
+  const owner = leadsView(rows, { owner: true, agentId: null, statuses: [], firstSeen: [], now: NOW });
+  assert.deepEqual(
+    owner.groups.map((g) => [g.requestId, g.cards.map((c) => c.score)]),
+    [
+      [RID, [95, 92, 90, 89]],
+      [RID, [93]],
+      [RID2, [91]],
+    ],
+    "groups by ask and agent, in the order of each group's best card; best score first inside a group",
+  );
+  assert.deepEqual(groupLeadCards(owner.cards), owner.groups);
+  assert.equal(owner.groups[0].cards.every((c) => c.agentId === 7), true);
+  const dana = leadsView(rows, { owner: false, agentId: 7, statuses: [], firstSeen: [], now: NOW });
+  assert.deepEqual(dana.groups.map((g) => g.cards.length), [4, 1], "an agent's own groups only");
+  const eve = leadsView(rows, { owner: false, agentId: 8, statuses: [], firstSeen: [], now: NOW });
+  assert.deepEqual(eve.groups.map((g) => [g.requestId, g.cards.length]), [[RID, 1]]);
+  const office = leadsView([LEAD({}, {}, { agentId: null, agentName: null })], { owner: true, agentId: null, statuses: [], firstSeen: [], now: NOW });
+  assert.equal(office.groups[0].key, `${RID}|office`, "an unassigned listing groups as the office");
 });
 
 /* ---------------- Node side: the owner's and the agent's view, the route ---------------- */

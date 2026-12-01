@@ -387,7 +387,7 @@ const TYPES: [string, RegExp][] = [
   ["townhouse", /\btown\s?houses?\b|\bTH\b/i],
   ["apartment", /\b(apartments?|apt|flat|(?<!storage\s)units?)\b/i],
   ["condo", /\b(condos?|condominiums?)\b/i],
-  ["house", /\b(house|home|bungalow|villa)s?\b/i],
+  ["house", /\b(house|home|bungalow|villa)s?\b|\bstand[\s-]?alone\b|\bsingle[\s-]family\b|\bdetached\b/i],
   ["land", /\b(land|lots?|acres?|plot)\b/i],
   ["commercial", /\b(commercial|office|warehouse|shop|retail|business space)\b/i],
 ];
@@ -397,10 +397,13 @@ const bedCount = (s: string): number => NUMBERS[s.toLowerCase()] ?? Number(s);
 /** One bedroom figure, or a range of two: "3 bed", "2 or 3 bedroom", "2-3 bed", "2 to 3 br", "2/3 bd", "two or three bedroom". */
 const BEDS_RE = new RegExp(String.raw`\b(\d{1,2}|one|two|three|four|five|six)(?:\s?(?:-|–|\/|or|to)\s?(\d{1,2}|one|two|three|four|five|six))?\s?(?:-|\s)?(?:bed(?:room)?s?|br|bd)\b`, "i");
 
+/** "Flat style", "bungalow style" and "flat/bungalow" describe a house, so they don't count as an apartment. */
+const NOT_APARTMENT = /\bflat\s*\/\s*bungalow\b|\bflat\s+style\b|\bbungalow\s+style\b/gi;
+
 export function findInterest(text: string): Interest {
   const rent = /\b(rent|rental|renting|lease|leasing|to let)\b/i.test(text);
   const buy = /\b(buy|buying|purchase|purchasing|for sale|mortgage)\b/i.test(text);
-  const types = TYPES.filter(([t, re]) => re.test(t === "house" ? text.replace(/\btown\s?houses?\b|\bTH\b/gi, " ") : text)).map(([t]) => t);
+  const types = TYPES.filter(([t, re]) => re.test(t === "house" ? text.replace(/\btown\s?houses?\b|\bTH\b/gi, " ") : t === "apartment" ? text.replace(NOT_APARTMENT, " ") : text)).map(([t]) => t);
   if (findDevelopments(text).length && types.length === 0) types.unshift("apartment");
   const b = BEDS_RE.exec(text);
   const first = b ? bedCount(b[1]) : null;
@@ -409,6 +412,25 @@ export function findInterest(text: string): Interest {
   const bedrooms = range ? range[0] : first;
   const bedroomsMax = range ? range[1] : null;
   return { intent: rent && !buy ? "rent" : buy && !rent ? "buy" : rent && buy ? (text.search(/rent|lease/i) < text.search(/buy|purchas|sale/i) ? "rent" : "buy") : null, types, bedrooms, bedroomsMax };
+}
+
+/** The kinds of place the kind penalty tells apart. "home" alone names none. */
+export type KindName = "apartment" | "townhouse" | "house" | "standalone" | "villa";
+
+/**
+ * The kinds a text names, for the kind penalty (automatch.ts): apartment (apartment, apt, flat, unit, condo), townhouse, house
+ * (house, bungalow), standalone (stand alone, standalone, detached, single family) and villa. "Flat style" and "flat/bungalow"
+ * are a house, not an apartment. Pure.
+ */
+export function kindsNamed(text: string): Set<KindName> {
+  const out = new Set<KindName>();
+  const noTownhouse = text.replace(/\btown\s?houses?\b|\bTH\b/gi, " ");
+  if (/\b(apartments?|apts?|flats?|condos?|condominiums?|(?<!storage\s)units?)\b/i.test(text.replace(NOT_APARTMENT, " "))) out.add("apartment");
+  if (/\btown\s?houses?\b|\bTH\b/i.test(text)) out.add("townhouse");
+  if (/\b(houses?|bungalows?)\b/i.test(noTownhouse)) out.add("house");
+  if (/\bstand[\s-]?alone\b|\bdetached\b|\bsingle[\s-]family\b/i.test(text)) out.add("standalone");
+  if (/\bvillas?\b/i.test(text)) out.add("villa");
+  return out;
 }
 
 /* ---------------- Names ---------------- */

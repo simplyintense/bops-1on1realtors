@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isListingHolderAsk,
   isOurAgentAsk,
   nearDuplicateText,
   normalizeAskText,
@@ -12,6 +13,20 @@ import {
 import { type AskFacts } from "../flow/ask-match.ts";
 
 const NOW = Date.parse("2026-11-30T16:00:00.000-04:00");
+
+test("an ask from the listing's own holding agent is left out; another 1on1 agent's ask, or a listing with no agent, is not", () => {
+  const agents = [
+    { id: 7, phone: "+1 (868) 555-0107" },
+    { id: 9, phone: "+18685550109" },
+  ];
+  assert.equal(isListingHolderAsk("+18685550107", 7, agents), true, "the holder's own number, in another format, is their own ask");
+  assert.equal(isListingHolderAsk("18685550107", 7, agents), true, "digits only agree too");
+  assert.equal(isListingHolderAsk("+18685550109", 7, agents), false, "another 1on1 agent asking on the holder's listing stays in");
+  assert.equal(isListingHolderAsk("+18685550199", 7, agents), false, "a buyer's number is not the holder's");
+  assert.equal(isListingHolderAsk("+18685550107", 0, agents), false, "no holding agent (0) is nobody's own ask");
+  assert.equal(isListingHolderAsk("+18685550107", 3, agents), false, "an agent id that isn't in the list gives nothing");
+  assert.equal(isListingHolderAsk(null, 7, agents), false, "a missing sender can't be matched");
+});
 const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 
 const facts = (over: Partial<AskFacts> = {}): AskFacts => ({

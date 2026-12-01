@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { askOf, automatchPairs, dedupeCounts, foldSameSenderPairs, scorePair, type AutomatchAsk } from "../flow/automatch.ts";
+import { askOf, automatchPairs, dedupeCounts, foldSameSenderPairs, scorePair, type AreaRelation, type AutomatchAsk, type AutomatchPair } from "../flow/automatch.ts";
 import { ASK_BUDGET_TOLERANCE, sameDemandAsk, type AskFacts } from "../flow/ask-match.ts";
 import type { Listing } from "../flow/source.ts";
 import { loadAutomatch } from "../node/automatch.ts";
+import { leadAccess } from "../node/automatch-leads.ts";
+import { requestIdOf } from "../node/periskope-store.ts";
 
 /**
  * Duplicate asks: the same-ask rule (ask-match.ts), Automatch's one row per sender's near-identical asks on a listing, and the
@@ -137,6 +139,89 @@ test("loadAutomatch: one sender's posts that the store didn't fold show as one r
   assert.equal(view.pairs[0].posts, 2, "the posts add up");
   assert.deepEqual(view.dedupe.strong, { before: 2, after: 1 });
   assert.equal(view.strong, 1);
+});
+
+/* Reposts of one request, from one sender, on one listing (the fold rule beyond the same-ask rule). Invented people, numbers and listings. */
+
+const SENDER = "+18685550123";
+/** One scored pair on a 3-bed townhouse listing at TT$9,500, asked as a townhouse by SENDER, by area relation. */
+const PAIR = (ask: Partial<AutomatchAsk>, listing: Partial<Listing>, areaRelation: AreaRelation): AutomatchPair => {
+  const a = ASK({ sender: SENDER, type: "townhouse", beds: 3, ...ask });
+  const l = LISTING({ id: "T1", title: "3 bed townhouse, Westmoorings", price: 9500, beds: 3, ...listing });
+  return { ...scorePair(a, l, { areaRelation, now: NOW }), ask: a, listing: l, areaRelation };
+};
+
+/** Westmoorings at TT$10,000 and Diego Martin at TT$9,000, a day apart (the second is nearby). */
+const reshad = () => [
+  PAIR({ id: "w", area: "Westmoorings", budget: 10_000, lastSeenAt: ago(1) }, {}, "same"),
+  PAIR({ id: "d", area: "Diego Martin", budget: 9_000, lastSeenAt: ago(2) }, {}, "nearby"),
+];
+
+test("(a) Reshad-style: one sender's rent asks for 3 beds at TT$10,000 (Westmoorings) and TT$9,000 (Diego Martin), a day apart: one row, asked 2", () => {
+  const groups = foldSameSenderPairs(reshad());
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].foldedAskIds.sort(), ["d", "w"]);
+  assert.equal(groups[0].posts, 2);
+});
+
+test("(b) JoannA-style: the same sender's 3-bed rents at TT$8,000 in Westmoorings and in West Hills, a day apart: one row", () => {
+  const pairs = [
+    PAIR({ id: "w", area: "Westmoorings", budget: 8_000, lastSeenAt: ago(1) }, { price: 8_000 }, "same"),
+    PAIR({ id: "h", area: "West Hills", budget: 8_000, lastSeenAt: ago(2) }, { price: 8_000 }, "nearby"),
+  ];
+  assert.equal(foldSameSenderPairs(pairs).length, 1);
+});
+
+test("(c) Alicia-style: the same sender's sale asks for 2 to 3 bed North West apartments at TT$3,000,000 and TT$2,500,000, three days apart: two rows", () => {
+  const apartment = { listingType: "sale" as const, area: "North West", beds: 2, bedsMax: 3, type: "apartment" };
+  const pairs = [
+    PAIR({ ...apartment, id: "a", budget: 3_000_000, lastSeenAt: ago(0) }, { listingType: "sale", title: "2 bed apartment, North West", price: 2_800_000 }, "same"),
+    PAIR({ ...apartment, id: "b", budget: 2_500_000, lastSeenAt: ago(3) }, { listingType: "sale", title: "2 bed apartment, North West", price: 2_800_000 }, "same"),
+  ];
+  assert.equal(foldSameSenderPairs(pairs).length, 2, "the budgets are 20% apart (more than 15%): a different request");
+});
+
+test("(d) different phones with the same criteria: two rows", () => {
+  const [w, d] = reshad();
+  assert.equal(foldSameSenderPairs([w, { ...d, ask: { ...d.ask, sender: "+18685550199" } }]).length, 2);
+});
+
+test("(e) the same Reshad-style pair posted 20 days apart: two rows (outside the 14-day window)", () => {
+  const [w, d] = reshad();
+  assert.equal(foldSameSenderPairs([w, { ...d, ask: { ...d.ask, lastSeenAt: ago(20) } }]).length, 2);
+});
+
+test("(f) the marked copy is the row even when its score is lower: its ask and score, with the posts and asks of both", () => {
+  const [w, d] = reshad();
+  assert.ok(w.score > d.score, "the Westmoorings copy scores higher");
+  assert.equal(foldSameSenderPairs([w, d])[0].ask.id, "w", "with no mark, the best score stands");
+  const [row] = foldSameSenderPairs([w, d], (askId) => askId === "d");
+  assert.equal(row.ask.id, "d");
+  assert.equal(row.score, d.score);
+  assert.deepEqual(row.foldedAskIds.sort(), ["d", "w"]);
+  assert.equal(row.posts, 2);
+});
+
+test("a repost folded into another row counts in asked, and its own post id still finds the row (loadAutomatch)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ask-fold-"));
+  const post = (messageId: string, sentAt: string, over: Record<string, unknown> = {}) => ({
+    messageId, chatId: "chat-test@g.us", groupName: "Test Group A", sentAt, category: "buyer_request", senderPhone: SENDER, senderName: "Test Renter",
+    area: "Westmoorings", price: 10000, currency: "TTD", beds: 3, type: "townhouse", listingType: "rent", originalText: `wording ${messageId}`, ...over,
+  });
+  writeFileSync(join(root, "demand.jsonl"), [post("p-w", ago(1)), post("p-d", ago(2), { area: "Diego Martin", price: 9000 })].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const listing = { id: "1", title: "3 bed townhouse, Westmoorings", listingType: "rent", area: "Westmoorings", price: 9500, currency: "TTD", beds: 3, baths: 2, agentId: 7, status: "active", url: "" };
+  const seam = { connected: true, async listings() { return { status: "ok" as const, listings: [listing as Listing] }; }, async agents() { return []; } };
+  const areas = new MemoryAreaResolver([
+    { name: "Westmoorings", region: "North West", neighbours: ["Diego Martin"] },
+    { name: "Diego Martin", region: "North West", neighbours: ["Westmoorings"] },
+  ]);
+  const view = await loadAutomatch({ root, seam, areas, now: NOW });
+  assert.equal(view.pairs.length, 1, "one row for the two reposts");
+  assert.equal(view.pairs[0].asked, 2);
+  assert.deepEqual([...view.pairs[0].foldedPostIds].sort(), [requestIdOf("p-d"), requestIdOf("p-w")].sort());
+  // An old link to the folded copy still finds the lead (the representative row).
+  const access = await leadAccess(requestIdOf("p-d"), view.pairs[0].listingKey, { root, seam, areas, now: NOW, email: null, env: {} });
+  assert.equal(access?.row.ask.postId, requestIdOf("p-w"));
 });
 
 function askFactsForTest(a: AutomatchAsk): AskFacts {

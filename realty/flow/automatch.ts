@@ -1,13 +1,14 @@
 import type { AreaKnowledgeIndex } from "./area-knowledge.ts";
 import { areaKey, parseRegion, type AreaMatch, type AreaResolver } from "./areas.ts";
-import { areasForMatch, isCentralAreaGroup } from "../extract.ts";
+import { areasForMatch, isCentralAreaGroup, kindsNamed, type KindName } from "../extract.ts";
 import { type AskFacts } from "./ask-match.ts";
 import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
-import { sameDemandIdentity, demandIdentityOf } from "./demand-identity.ts";
+import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
+import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
 
 /**
@@ -27,11 +28,14 @@ import type { Listing } from "./source.ts";
  * (FURNISHING_MISMATCH_SCORE_CAP, 74) so it cannot be emailed as a strong match. A listing marked furnishing-flexible
  * (willing to furnish or unfurnish) takes no penalty and no cap. FF and FFE score the same both ways. Semi-furnished,
  * flexible, unknown or null, same-state, and sales are unchanged. A typeless ask that names bedrooms is treated as
- * residential and will not match a commercial listing.
+ * residential and will not match a commercial listing. The kind penalty (kindMismatchPenalty) takes off 30 (KIND_MISMATCH_PENALTY)
+ * for a house-only ask against an apartment, a standalone ask against a townhouse or apartment, or an apartment-only ask against
+ * a house. Anything else (both kinds named, "home" alone, a villa, an unknown listing type) takes no penalty.
  * Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
- * Near-identical asks that hit the same listing are one row (same sender, or near-identical text when the sender is
- * missing): the best score stands (tie: the newer ask), and the posts add up (foldSameSenderPairs).
+ * Reposts that hit the same listing are one row (foldSameSenderPairs): the same request from one sender (near-identical
+ * text, or the same sender with the same sale or rent, beds, budget within 15% and posted within 14 days). The row is the
+ * marked copy if there is one, else the best score (tie: the newer ask), and the posts add up.
  *
  * Portable: no node:*, no next, no bare process.
  */
@@ -40,6 +44,10 @@ export const STRONG = 75;
 export const FAIR = 50;
 
 export const WEIGHT = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5 } as const;
+/** A kind mismatch (kindMismatchPenalty) loses this many points. There is no cap on the score for it. */
+export const KIND_MISMATCH_PENALTY = 30;
+/** Two asks fold as reposts when their budgets are within this share of the larger (TT$ at fx.ts's rate). */
+export const REPOST_BUDGET_TOLERANCE = 0.15;
 /** A region-level ask's area points when the listing is in the region (a named place gets WEIGHT.area). */
 export const AREA_IN_REGION = 20;
 const DAY_MS = 86_400_000;
@@ -92,14 +100,46 @@ export type ScoreParts = { price: number; area: number; beds: number; saleRent: 
 export type Scored = { score: number; reason: string; parts: ScoreParts };
 export type Band = "strong" | "fair";
 export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation };
-/** One row after folding: the best pair of one sender's near-identical asks on a listing, and the posts they add up to. */
-export type AutomatchGroup = AutomatchPair & { posts: number };
+/**
+ * One row after folding: the representative pair of one request's reposts on a listing (the marked copy, else the best), the posts
+ * they add up to, and every folded ask's id (the representative's included), so a link to any of them still finds the row.
+ */
+export type AutomatchGroup = AutomatchPair & { posts: number; foldedAskIds: string[] };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** The budget as a row shows it: TT$ as it is; a USD ask as "asked in US$ (US$650k ≈ TT$4.41m)". */
 export function askBudgetLabel(budget: number, currency: string): string {
   return isUsd(currency) ? `asked in US$ (${moneyWithTtd(budget, "USD")})` : (moneyLabel(budget, "TTD") ?? String(budget));
+}
+
+/** The kinds an ask names: from its wording when it has text (kindsNamed), else its type. */
+function askKinds(ask: Omit<AutomatchAsk, "id">): Set<KindName> {
+  return kindsNamed(ask.text?.trim() ? ask.text : (ask.type ?? ""));
+}
+
+const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
+
+/**
+ * The kind penalty, 30 points, for three mismatches only: a house-only ask (house, bungalow, stand alone, detached or single family,
+ * and no townhouse, apartment, condo, flat, unit or villa) against an apartment or condo; a standalone ask (stand alone, detached or
+ * single family, with no townhouse or apartment) against a townhouse or apartment; an apartment-only ask (no townhouse, house or
+ * villa) against a house or bungalow. A villa listing word, or a listing of unknown type, takes none. Pure.
+ */
+export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): { points: number; text: string | null } {
+  const named = askKinds(ask);
+  const listed = listingTypeWord(l.title, l.propertyKind);
+  const listedKind: KindName | null = listed === "townhouse" ? "townhouse" : listed === "apartment" || listed === "condo" ? "apartment" : listed === "house" || listed === "bungalow" ? "house" : null;
+  if (!listed || !listedKind) return { points: 0, text: null };
+  const houseFamily = named.has("house") || named.has("standalone");
+  const standaloneOnly = named.has("standalone") && !named.has("townhouse") && !named.has("apartment");
+  const houseOnly = houseFamily && !named.has("townhouse") && !named.has("apartment") && !named.has("villa");
+  const apartmentOnly = named.has("apartment") && !named.has("townhouse") && !houseFamily && !named.has("villa");
+  const hit = (text: string) => ({ points: KIND_MISMATCH_PENALTY, text });
+  if (standaloneOnly && (listedKind === "townhouse" || listedKind === "apartment")) return hit(`asked for a standalone house, listing is ${article(listed)} ${listed}`);
+  if (houseOnly && listedKind === "apartment") return hit(`asked for a house only, listing is ${article(listed)} ${listed}`);
+  if (apartmentOnly && listedKind === "house") return hit(`asked for an apartment, listing is ${article(listed)} ${listed}`);
+  return { points: 0, text: null };
 }
 
 /**
@@ -171,8 +211,9 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   const flexible = listingIsFurnishingFlexible(l);
   const rawFurnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
   const furnish = flexible && rawFurnish.points > 0 ? { points: 0, text: "furnishing flexible (no penalty)" } : rawFurnish;
-  const bits = [area.text, beds.text, price.text, recency.text, furnish.text];
-  let score = Math.min(100, Math.max(0, totalScore(parts) - furnish.points));
+  const kindPenalty = kindMismatchPenalty(ask, l);
+  const bits = [area.text, beds.text, price.text, recency.text, furnish.text, kindPenalty.text];
+  let score = Math.min(100, Math.max(0, totalScore(parts) - furnish.points - kindPenalty.points));
   if (furnish.points > 0 && score > FURNISHING_MISMATCH_SCORE_CAP) {
     score = FURNISHING_MISMATCH_SCORE_CAP;
     bits.push("furnishing mismatch cannot reach a strong match");
@@ -284,27 +325,60 @@ function identityOfAsk(a: AutomatchAsk) {
   return demandIdentityOf(askFactsOf(a), { sender: a.sender, text: a.text, at: a.postedAt ?? a.lastSeenAt });
 }
 
-/**
- * Folds near-identical asks that hit the same listing into one row: the same sender, or near-identical text (a
- * cross-group repost with a missing sender). Input is best first (automatchPairs order), so the first pair of a
- * group is the best score and, on a tie, the newer ask; its posts are the sum of the group's posts.
- */
-export function foldSameSenderPairs(pairs: readonly AutomatchPair[]): AutomatchGroup[] {
-  const out: AutomatchGroup[] = [];
-  for (const p of pairs) {
-    const posts = p.ask.posts ?? 1;
-    const ident = identityOfAsk(p.ask);
-    const hit = out.find((g) => g.listing.id === p.listing.id && sameDemandIdentity(identityOfAsk(g.ask), ident, undefined, { window: false }));
-    if (hit) hit.posts += posts;
-    else out.push({ ...p, posts });
-  }
-  return out;
+/** Two asks' beds overlap: a missing count on either side passes, else the two ranges ([beds, bedsMax ?? beds]) share a number. */
+function bedsOverlap(a: AutomatchAsk, b: AutomatchAsk): boolean {
+  if (a.beds == null || b.beds == null) return true;
+  return a.beds <= (b.bedsMax ?? b.beds) && b.beds <= (a.bedsMax ?? a.beds);
 }
 
-/** Pairs in each band before and after folding one sender's near-identical asks (the CLI prints both). */
-export function dedupeCounts(pairs: readonly AutomatchPair[]): { strong: { before: number; after: number }; fair: { before: number; after: number } } {
+/** Two asks' budgets are within REPOST_BUDGET_TOLERANCE of each other in TT$ (the larger is the base); a missing budget passes. */
+function budgetsWithin(a: AutomatchAsk, b: AutomatchAsk): boolean {
+  if (a.budget == null || b.budget == null) return true;
+  const x = ttdValue(a.budget, a.currency);
+  const y = ttdValue(b.budget, b.currency);
+  return Math.abs(x - y) <= REPOST_BUDGET_TOLERANCE * Math.max(x, y);
+}
+
+/**
+ * The second way two pairs on one listing are one request reposted (foldSameSenderPairs): the same sender (phone), the same sale
+ * or rent, beds that overlap, a budget within 15%, each pair's area the same or nearby, and the asks posted within ASK_FOLD_DAYS.
+ * Different senders never fold this way, and neither does a pair with no sender.
+ */
+export function isRepostOf(a: AutomatchPair, b: AutomatchPair): boolean {
+  const x = a.ask;
+  const y = b.ask;
+  if (!sameSender(x.sender, y.sender) || x.listingType !== y.listingType) return false;
+  if (!["same", "nearby"].includes(a.areaRelation) || !["same", "nearby"].includes(b.areaRelation)) return false;
+  return bedsOverlap(x, y) && budgetsWithin(x, y) && withinFoldWindow(x.postedAt ?? x.lastSeenAt, y.postedAt ?? y.lastSeenAt);
+}
+
+/** Whether a pair's own ask has an outcome (a mark) on its listing: the caller's store, passed in so this stays pure. */
+export type HasMark = (askId: string, listing: Listing) => boolean;
+
+/**
+ * Folds the reposts that hit the same listing into one row: the same sender's near-identical asks (or near-identical text when the sender
+ * is missing: sameDemandIdentity, the window not applied), or the same request from one sender within the window (isRepostOf). Input is best
+ * first (automatchPairs order), so the first pair of a group is the best score and, on a tie, the newer ask. The row is the group's first
+ * marked pair (hasMark) when there is one, else that best pair; its posts are the sum of the group's posts, and foldedAskIds lists every ask.
+ */
+export function foldSameSenderPairs(pairs: readonly AutomatchPair[], hasMark?: HasMark): AutomatchGroup[] {
+  const groups: AutomatchPair[][] = [];
+  for (const p of pairs) {
+    const ident = identityOfAsk(p.ask);
+    const hit = groups.find(([seed]) => seed.listing.id === p.listing.id && (sameDemandIdentity(identityOfAsk(seed.ask), ident, undefined, { window: false }) || isRepostOf(seed, p)));
+    if (hit) hit.push(p);
+    else groups.push([p]);
+  }
+  return groups.map((members) => {
+    const rep = (hasMark && members.find((m) => hasMark(m.ask.id, m.listing))) || members[0];
+    return { ...rep, posts: members.reduce((n, m) => n + (m.ask.posts ?? 1), 0), foldedAskIds: [...new Set(members.map((m) => m.ask.id))] };
+  });
+}
+
+/** Pairs in each band before and after folding the reposts (the CLI prints both). */
+export function dedupeCounts(pairs: readonly AutomatchPair[], hasMark?: HasMark): { strong: { before: number; after: number }; fair: { before: number; after: number } } {
   const before = bandCounts(pairs);
-  const after = bandCounts(foldSameSenderPairs(pairs));
+  const after = bandCounts(foldSameSenderPairs(pairs, hasMark));
   return { strong: { before: before.strong, after: after.strong }, fair: { before: before.fair, after: after.fair } };
 }
 
@@ -337,12 +411,77 @@ export function excludedDemand(d: { status?: string | null }): boolean {
   return d.status === "ignored" || d.status === "parked";
 }
 
+/** Wording that asks for a place: "looking for", "need a", "wanted", "my client", "sale search", "any … for sale?". Any of it makes a message a request. */
+const ASKING_WORDS = new RegExp(
+  [
+    String.raw`\blooking\s+(?:for|to)\b`,
+    String.raw`\bseeking\b`,
+    String.raw`\bsearching\b`,
+    String.raw`\bin\s+search\s+of\b`,
+    String.raw`\bwanted\b`,
+    String.raw`\bwants?\s+to\b`,
+    String.raw`\b(?:rental|sale|property|purchase)\s+search\b`,
+    String.raw`\bmy\s+client\b`,
+    String.raw`\bclient\s+is\s+looking\b`,
+    String.raw`\biso\b`,
+    String.raw`\bin\s+need\s+of\b`,
+    String.raw`\bneed(?:s|ed)?\s+(?:a|an|the|to|some|any|\d|one|two|three|four|five|six|house|home|apartment|townhouse|condo|flat|land|place|property|something|somewhere)\b`,
+    String.raw`\bi\s+(?:need|want)\b`,
+    String.raw`\brequir(?:e|es|ed|ements?)\b`,
+    String.raw`\banyone\s+(?:has|have)\b`,
+    String.raw`\bany\b[^\n]{0,80}?\bfor\s+(?:sale|rent)\b`,
+  ].join("|"),
+  "i",
+);
+
+/** Wording an advert uses: "for sale", "reduced", "price:", "luxury residences", "freehold", "ono", a bed-and-bath feature list (🛏 🚿). */
+const ADVERT_WORDS = new RegExp(
+  [
+    String.raw`\bfor\s+(?:sale|rent)\b`,
+    String.raw`\breduced\b`,
+    String.raw`\bprice\s*:`,
+    String.raw`\basking\s+price\b`,
+    String.raw`\bluxury\b`,
+    String.raw`\bresidences?\b`,
+    String.raw`\bexclusive\b`,
+    String.raw`\bjust\s+listed\b`,
+    String.raw`\bnew\s+listing\b`,
+    String.raw`\b(?:available\s+now|now\s+available|units?\s+available)\b`,
+    String.raw`\bsq\.?\s*f(?:t|eet)\b`,
+    String.raw`\b(?:freehold|leasehold)\b`,
+    String.raw`\bo\.?n\.?o\b`,
+    String.raw`\bnegotiable\b`,
+    String.raw`\bviewings?\s+(?:by|on)\s+appointment\b`,
+    String.raw`\bexperience\b[^.\n]{0,60}\bliving\b`,
+    "[\\u{1F6CF}\\u{1F6BF}]",
+  ].join("|"),
+  "iu",
+);
+
+/** Asking wording is looked for in this many leading characters (a request says what it wants up front). */
+const ASKING_WINDOW = 250;
+
+/** A short message ending in a question mark is a question (a request), not an advert. */
+const SHORT_QUESTION = 300;
+
 /**
- * A demand record as an ask, or null when it can't be matched: parked or ignored, no sale or rent (a shortlet, or none), or
- * no place (area, else development). A price with no currency is read as TTD, as the matcher reads it.
+ * True when a WhatsApp message reads as a listing advert rather than a request: it has advert wording and no asking wording
+ * (ASKING_WORDS), and it is not a short question. Pure. Used to leave adverts out of Automatch (askOf).
+ */
+export function looksLikeAdvert(text: string | null | undefined): boolean {
+  const t = (text ?? "").trim();
+  // Asking wording counts near the start only: adverts often say "ideal for buyers seeking …" further down.
+  if (!t || ASKING_WORDS.test(t.slice(0, ASKING_WINDOW))) return false;
+  if (t.endsWith("?") && t.length <= SHORT_QUESTION) return false;
+  return ADVERT_WORDS.test(t);
+}
+
+/**
+ * A demand record as an ask, or null when it can't be matched: parked or ignored, an advert (looksLikeAdvert on its original text),
+ * no sale or rent (a shortlet, or none), or no place (area, else development). A price with no currency is read as TTD, as the matcher reads it.
  */
 export function askOf(d: DemandRow): AutomatchAsk | null {
-  if (excludedDemand(d)) return null;
+  if (excludedDemand(d) || looksLikeAdvert(d.originalText)) return null;
   const area = (d.area || d.development || "").trim();
   const listingType = d.listingType === "rent" ? "rent" : d.listingType === "sale" ? "sale" : null;
   if (!area || !listingType) return null;

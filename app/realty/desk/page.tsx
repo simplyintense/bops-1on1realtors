@@ -9,7 +9,7 @@ import { viewer } from "../viewer";
 import { LeadCards } from "./lead-cards";
 import { RecommendationsPanel } from "./recommendations-panel";
 import { leadsSectionCopy, showFeedStatus } from "./copy";
-import { leadCardId } from "@/realty/flow/automatch-leads.ts";
+import { groupLeadCards, leadCardId } from "@/realty/flow/automatch-leads.ts";
 import { CARD_PAGE_SIZE, firstParam, hrefWithParams, pageWindow, slicePage, type QueryParams } from "@/realty/flow/pagination.ts";
 import { PaginationBar } from "../pagination-bar";
 import { LeadCardHashPage } from "./lead-hash-page";
@@ -35,7 +35,8 @@ export default async function RealtyDesk({ searchParams }: { searchParams: Promi
   const leads = await staffLeads({ email, showHidden, attention }).catch(() => null);
   const feedStatus = showFeedStatus(owner) ? webhookStatusLabel(readWebhookStatus(periskopeRoot())) : null;
   const leadWindow = pageWindow({ page: raw.page, pageSize: CARD_PAGE_SIZE, total: leads?.cards.length ?? 0 });
-  const leadView = leads ? { ...leads, cards: slicePage(leads.cards, leadWindow) } : leads;
+  const leadPage = leads ? slicePage(leads.cards, leadWindow) : [];
+  const leadView = leads ? { ...leads, cards: leadPage, groups: groupLeadCards(leadPage) } : leads;
 
   return (
     <main className="mx-auto w-full max-w-5xl px-5 py-10">
