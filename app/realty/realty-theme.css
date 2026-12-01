@@ -270,6 +270,36 @@
   color: #1c1917;
 }
 
+/* Auto-Match "Scores:" switch: the 75 and above pill is red, the 50 and above pill is yellow, the same colours as the score badges.
+   The selected one is solid (white on red; dark on yellow); the other is a light tint with a coloured outline, so both read as
+   options and it is clear which is on. */
+.rt-chip.rt-band-strong {
+  border-color: #dc2626;
+  background: #fee2e2;
+  color: #991b1b;
+  font-weight: 600;
+}
+.rt-chip.rt-band-strong[aria-pressed="true"] {
+  border-color: #dc2626;
+  background: #dc2626;
+  color: #fff;
+}
+.rt-chip.rt-band-fair {
+  border-color: #f59e0b;
+  background: #fef3c7;
+  color: #78350f;
+  font-weight: 600;
+}
+.rt-chip.rt-band-fair[aria-pressed="true"] {
+  border-color: #f59e0b;
+  background: #fbbf24;
+  color: #1c1917;
+}
+.rt-chip.rt-band-strong:hover,
+.rt-chip.rt-band-fair:hover {
+  filter: brightness(0.95);
+}
+
 .rt-field {
   width: 100%;
   border: 1px solid hsl(var(--border));

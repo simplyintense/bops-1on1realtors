@@ -61,8 +61,10 @@ import {
  * icons, groups and footer, with the same class names. The CRM's links are same-tab anchors to the CRM's domain. The AI Desk
  * group (after the top links, before the CRM groups) is the desk's own pages: same-tab client links to this origin, with
  * data-tour for the guided tour. It is collapsible like the CRM groups, and its header takes the CRM's active style when one of
- * its pages is showing. On a phone the same tree is a drawer behind a Menu bar; on md+ it is a sticky column. The class names are
- * the CRM's; the colour utilities are pinned inside .realty-theme (realty-theme.css).
+ * its pages is showing. Nothing is fixed or sticky and nothing scrolls on its own: on md+ the sidebar is a plain column in the
+ * page's flow beside the content, and the whole page scrolls as one with the browser window, so every link is reachable on a short
+ * screen. On a phone the same tree opens in place under a Menu bar (pushing the page down), not as an overlay drawer. The class
+ * names are the CRM's; the colour utilities are pinned inside .realty-theme (realty-theme.css).
  */
 
 const ICONS: Record<CrmIcon, LucideIcon> = {
@@ -120,7 +122,7 @@ export function StaffSidebar({ role, owner }: { role: CrmRole; owner: boolean })
   const deskOpen = openGroups[AI_DESK_GROUP.label] ?? deskCurrent;
   const DeskIcon = ICONS[AI_DESK_GROUP.icon];
 
-  // Escape closes the phone drawer. Only listens while it is open.
+  // Escape closes the phone menu. Only listens while it is open.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -137,19 +139,16 @@ export function StaffSidebar({ role, owner }: { role: CrmRole; owner: boolean })
           {open ? "Close menu" : "Menu"}
         </button>
       </div>
-      {open ? <div className="fixed inset-0 z-30 bg-slate-900/40 md:hidden" aria-hidden onClick={() => setOpen(false)} /> : null}
       <aside
         id="staff-sidebar"
-        className={`w-64 bg-background border-r border-border flex flex-col h-screen fixed inset-y-0 left-0 z-40 transition-transform duration-200 md:sticky md:inset-auto md:top-0 md:z-auto md:translate-x-0 ${
-          open ? "translate-x-0" : "-translate-x-full max-md:invisible"
-        }`}
+        className={`w-full md:w-64 md:shrink-0 bg-background border-b md:border-b-0 md:border-r border-border flex-col ${open ? "flex" : "hidden md:flex"}`}
       >
         <div className="p-6 border-b border-border">
           <h1 className="text-xl font-bold">{header.title}</h1>
           <p className="text-sm text-muted-foreground mt-1">{header.subtitle}</p>
         </div>
 
-        <nav className="flex-1 p-4 space-y-1 overflow-y-auto" onClick={(e) => { if ((e.target as HTMLElement).closest("a")) setOpen(false); }}>
+        <nav className="p-4 space-y-1" onClick={(e) => { if ((e.target as HTMLElement).closest("a")) setOpen(false); }}>
           {side.top.map((item) => (
             <CrmNavLink key={item.to} item={item} />
           ))}
