@@ -357,6 +357,18 @@ test("askOf: a parked, ignored, short-let or placeless record is left out; the d
   assert.equal(askOf({ ...row, firstSentAt: null })?.postedAt, undefined);
 });
 
+test("askOf uses a pending matchArea guess when the post has no parsed place, and the score reason does not name it", () => {
+  const row = { id: "r", area: null, development: null, beds: 2, price: 9000, currency: "TTD", type: "apartment", listingType: "rent", lastSentAt: ago(1), matchArea: "Westmoorings" };
+  const ask = askOf(row);
+  assert.equal(ask?.area, "Westmoorings");
+  assert.equal(ask?.areaGuess, true);
+  assert.equal(askOf({ ...row, area: "Maraval" })?.areaGuess, undefined, "a parsed area wins and is not a guess");
+  assert.equal(askOf({ ...row, matchArea: null }), null, "no place and no guess is still left out");
+  const s = scorePair(ask!, LISTING({ area: "Westmoorings", title: "2 bed apartment, Westmoorings" }), { areaRelation: "same", now: NOW });
+  assert.match(s.reason, /Same area/);
+  assert.doesNotMatch(s.reason, /Westmoorings/);
+});
+
 /* ---- the node side: owner gate, the store, the CRM seam ---- */
 
 const OWNER = "owner@1on1.example";

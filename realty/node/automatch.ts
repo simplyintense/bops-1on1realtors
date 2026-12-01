@@ -68,6 +68,8 @@ export type AutomatchRow = {
     agentId: number | null;
     /** The listing's fingerprint (agent-feedback.ts listingFingerprint): its id, price, beds and type, as the feedback check reads it. */
     fingerprint: string;
+    /** The area is a pending place guess: the page must not present it as a parsed fact. */
+    areaGuess?: boolean;
   };
   /** The listing's match key (match-status.ts listingKey), the same rule a live match's listing uses. */
   listingKey: string;
@@ -224,6 +226,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
       title: p.listing.title || "Listing",
       url: /^https?:\/\//i.test(p.listing.url) ? p.listing.url : null,
       area: p.listing.area || null,
+      ...(p.listing.areaGuess ? { areaGuess: true as const } : {}),
       price: p.listing.price || null,
       currency: p.listing.currency,
       ttdEquiv: p.listing.ttdEquiv ?? null,

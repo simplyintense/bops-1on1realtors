@@ -176,8 +176,8 @@ function PairCard({ r }: { r: AutomatchRow }) {
   const l = r.listing;
   const askFurnish = furnishLine(a.furnishing);
   const listingFurnish = furnishLine(l.furnishing);
-  const askLine = [a.area, beds(a.beds), a.type, askFurnish].filter(Boolean).join(" · ");
-  const listingLine = [l.area, listingPriceLabel(l) ?? "No price listed", beds(l.beds), listingFurnish].filter(Boolean).join(" · ");
+  const askLine = [a.areaGuess ? null : a.area, beds(a.beds), a.type, askFurnish].filter(Boolean).join(" · ");
+  const listingLine = [l.areaGuess ? null : l.area, listingPriceLabel(l) ?? "No price listed", beds(l.beds), listingFurnish].filter(Boolean).join(" · ");
   return (
     <li className="rt-card grid gap-4 p-4 md:grid-cols-[1fr_1fr_auto]">
       <div>

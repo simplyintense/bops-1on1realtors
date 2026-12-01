@@ -93,6 +93,8 @@ export type AutomatchAsk = {
   posts?: number;
   /** The WhatsApp message text, used to fold a cross-group repost when the sender is missing. */
   text?: string;
+  /** The area is a pending place guess, not the post's own words: staff copy must not present it as a fact. */
+  areaGuess?: boolean;
 };
 
 export type AreaRelation = "same" | "nearby";
@@ -179,8 +181,9 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
 
   let area: { points: number; text: string };
   // A region asked for by name is less than a place: the listing is somewhere in it, not in the place the ask named.
-  if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: `In region (${ask.area})` };
-  else if (o.areaRelation === "same") area = { points: WEIGHT.area, text: `Same area (${ask.area})` };
+  const areaLabel = ask.areaGuess ? null : ask.area;
+  if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
+  else if (o.areaRelation === "same") area = { points: WEIGHT.area, text: areaLabel ? `Same area (${areaLabel})` : "Same area" };
   else if (o.areaRelation === "nearby") area = { points: WEIGHT.area / 2, text: nearbyDriveLabel(l.area || "a neighbour", o.driveMinutes ?? null) };
   else area = { points: 0, text: "area not checked" };
 
@@ -426,6 +429,8 @@ export type DemandRow = {
   status?: string | null;
   senderPhone?: string | null;
   timesSeen?: number | null;
+  /** A pending place guess, used only when area and development are empty. */
+  matchArea?: string | null;
 };
 
 /** Parked and ignored asks are left out of Automatch (the owner set them aside). */
@@ -500,17 +505,20 @@ export function looksLikeAdvert(text: string | null | undefined): boolean {
 
 /**
  * A demand record as an ask, or null when it can't be matched: parked or ignored, an advert (looksLikeAdvert on its original text),
- * no sale or rent (a shortlet, or none), or no place (area, else development). A price with no currency is read as TTD, as the matcher reads it.
+ * no sale or rent (a shortlet, or none), or no place (area, else development, else a pending matchArea guess). A price with no currency is read as TTD, as the matcher reads it.
  */
 export function askOf(d: DemandRow): AutomatchAsk | null {
   if (excludedDemand(d) || looksLikeAdvert(d.originalText)) return null;
-  const area = (d.area || d.development || "").trim();
+  const parsed = (d.area || d.development || "").trim();
+  const guessed = (d.matchArea ?? "").trim();
+  const area = parsed || guessed;
   const listingType = d.listingType === "rent" ? "rent" : d.listingType === "sale" ? "sale" : null;
   if (!area || !listingType) return null;
   const furnishing = [d.furnishing, d.notes, d.originalText].map((s) => s?.trim()).filter((s): s is string => !!s).join("\n");
   return {
     id: d.id,
     area,
+    ...(!parsed && guessed ? { areaGuess: true as const } : {}),
     beds: d.beds,
     ...(d.bedsMax != null ? { bedsMax: d.bedsMax } : {}),
     budget: d.price,
