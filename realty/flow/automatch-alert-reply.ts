@@ -62,7 +62,7 @@ export function tokenFromAddress(raw: string | null | undefined, domain?: string
 }
 
 export function tokensFromAddresses(to: string | readonly string[] | null | undefined, domain?: string): string[] {
-  const list = Array.isArray(to) ? to : (to ?? "").split(/[,;]/);
+  const list: string[] = Array.isArray(to) ? [...to] : String(to ?? "").split(/[,;]/);
   const out: string[] = [];
   for (const item of list) {
     const t = tokenFromAddress(item, domain);
