@@ -94,11 +94,12 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
         <Stat label="Demand considered" value={view.demand} />
       </ul>
 
-      <nav aria-label="Score bands" className="mt-6 flex flex-wrap gap-2">
-        <Link href={strongHref} className="rt-chip" aria-pressed={!all}>
+      <nav aria-label="Score bands" className="mt-6 flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold">Scores:</span>
+        <Link href={strongHref} className="rt-chip rt-band-strong" aria-pressed={!all}>
           {STRONG} and above
         </Link>
-        <Link href={allHref} className="rt-chip" aria-pressed={all}>
+        <Link href={allHref} className="rt-chip rt-band-fair" aria-pressed={all}>
           {FAIR} and above
         </Link>
       </nav>

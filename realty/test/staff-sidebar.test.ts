@@ -234,11 +234,11 @@ test("the active and inactive classes are the CRM's; the active one is purple wi
 
 test("the sidebar's shapes and sizes are the CRM's: aside, header, nav, footer, icons, groups", () => {
   for (const cls of [
-    "w-64 bg-background border-r border-border flex flex-col h-screen",
+    "md:w-64 md:shrink-0 bg-background border-b md:border-b-0 md:border-r border-border flex-col",
     "p-6 border-b border-border",
     "text-xl font-bold",
     "text-sm text-muted-foreground mt-1",
-    "flex-1 p-4 space-y-1 overflow-y-auto",
+    "p-4 space-y-1",
     "px-4 pb-6 space-y-2 border-t border-border pt-4",
     "flex items-center gap-3 px-3 py-2 rounded-lg transition-colors text-sm font-medium w-full",
     "space-y-1 pl-4",
@@ -347,16 +347,18 @@ test("the Start tour button is outside the sidebar; the sidebar keeps the hooks 
   for (const href of SIDEBAR_DESK_HREFS) assert.ok(navTourId(href).startsWith("nav-"), href);
 });
 
-test("on a phone the same tree is a drawer behind a Menu bar; on md+ it is the sticky CRM column", () => {
-  for (const cls of ["fixed inset-y-0 left-0 z-40", "md:sticky md:inset-auto md:top-0", "md:translate-x-0", "max-md:invisible", "md:hidden"]) {
-    assert.ok(SIDEBAR.includes(cls), cls);
-  }
+test("nothing is fixed, sticky or scrolled on its own: the sidebar sits in the page flow and the page scrolls as one", () => {
   const markup = code(SIDEBAR);
-  assert.ok(markup.includes('e.key === "Escape"'), "Escape closes the drawer");
-  assert.ok(markup.includes('aria-hidden onClick={() => setOpen(false)}'), "a backdrop click closes it");
+  for (const banned of ["fixed", "sticky", "h-screen", "100vh", "100dvh", "overflow-y-auto", "overflow-auto", "inset-y-0", "translate-x"]) {
+    assert.ok(!markup.includes(banned), `no ${banned} in the sidebar`);
+  }
+  assert.ok(!/(^|[\s"`])(h-screen|max-h-screen)\b/.test(code(LAYOUT)) && !code(LAYOUT).includes("overflow-"), "the shell does not lock the page height");
+  assert.ok(markup.includes('open ? "flex" : "hidden md:flex"'), "on a phone the menu opens in place; on md+ it is always shown");
+  assert.ok(markup.includes("md:hidden"), "the Menu bar is phone-only");
+  assert.ok(markup.includes('e.key === "Escape"'), "Escape closes the menu");
   assert.ok(markup.includes('aria-controls="staff-sidebar"') && markup.includes("aria-expanded={open}"), "the Menu button says what it opens");
   assert.ok(markup.includes('{open ? "Close menu" : "Menu"}'), "the Menu bar's labels");
-  assert.ok(markup.includes('closest("a")') && markup.includes("setOpen(false)"), "a link closes the drawer on a phone; opening a group does not");
+  assert.ok(markup.includes('closest("a")') && markup.includes("setOpen(false)"), "a link closes the menu on a phone; opening a group does not");
 });
 
 test("the sidebar takes the role and the desk owner flag: no email, no address and no account detail is rendered", () => {
