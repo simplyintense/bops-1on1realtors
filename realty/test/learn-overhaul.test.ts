@@ -73,7 +73,7 @@ test("the queue card's meta line never shows a group name, 'No group' or a produ
 });
 
 test("the Teach page's markup: no group name, 'No group', or product name in anything staff can read", () => {
-  for (const f of ["page.tsx", "teach-form.tsx", "teach-place-form.tsx", "past-answers.tsx", "preview-form.tsx", "question-form.tsx"]) {
+  for (const f of ["page.tsx", "teach-form.tsx", "teach-place-form.tsx", "past-answers.tsx", "preview-form.tsx", "question-form.tsx", "answer-question.tsx"]) {
     const src = readFileSync(new URL(`../../app/realty/learn/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /\.groups\b/, `${f} reads r.groups`);
     assert.doesNotMatch(visibleText(src), FORBIDDEN, `${f} shows a group or a product name`);
@@ -291,7 +291,7 @@ test("the teaching routes are teacher-only: a teacher passes, another staff memb
 
 test("the gate lets a teacher through to each teaching path, and an agent to the preview only", () => {
   const teacher = { email: TEACHER, env: ENV };
-  for (const [path, method] of [["/api/realty/learn/area", "POST"], ["/api/realty/learn/ignore", "POST"], ["/api/realty/learn/taught", "PATCH"], ["/api/realty/learn/taught", "DELETE"]] as const) {
+  for (const [path, method] of [["/api/realty/learn/area", "POST"], ["/api/realty/learn/ignore", "POST"], ["/api/realty/learn/answer", "POST"], ["/api/realty/learn/taught", "PATCH"], ["/api/realty/learn/taught", "DELETE"]] as const) {
     assert.equal(gateVerdict({ path, method, ...teacher }), "pass", `${method} ${path}`);
     assert.equal(gateVerdict({ path, method, email: AGENT, env: ENV }), "forbidden", `${method} ${path} for an agent`);
   }

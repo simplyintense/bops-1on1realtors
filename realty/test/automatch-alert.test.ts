@@ -261,6 +261,11 @@ test("the subject names the type, beds, area and price, and leaves out unknown p
   assert.doesNotMatch(alertSubject(titleOnly), /·\s*$|·\s*·/);
   const testSub = alertSubject(ROW(), { test: true });
   assert.equal(testSub, "[TEST] 1on1 Auto-Match Alert: townhouse · 3 bed · Maraval · TT$3.7M");
+  const guessedAsk = ROW({}, { area: "Westmoorings", areaGuess: true }, { area: null });
+  assert.doesNotMatch(alertSubject(guessedAsk), /Westmoorings/);
+  assert.doesNotMatch(fitClauses(guessedAsk).join(" "), /Westmoorings|the area they asked for/);
+  const guessedListing = ROW({}, { area: "" }, { area: "Westmoorings", areaGuess: true });
+  assert.doesNotMatch(alertSubject(guessedListing), /Westmoorings/);
 });
 
 test("a request older than 14 calendar days in AST gets an older-lead line and subject, and a newer one does not", () => {

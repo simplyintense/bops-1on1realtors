@@ -59,6 +59,8 @@ export type LeadInput = {
     originalText?: string | null;
     /** Raw furnishing from the ask (notes or brief), or null. */
     furnishing?: string | null;
+    /** The area is a pending place guess, not the post's words: staff copy must not present it as a fact. */
+    areaGuess?: boolean;
   };
   listing: {
     /** The CRM title as it came; the cards and messages show shortListingTitle of it (with the fields below). */
@@ -72,6 +74,8 @@ export type LeadInput = {
     agentName: string | null;
     /** The listing's area, beds, type word and street, when the CRM has them (shortListingTitle reads them). */
     area?: string | null;
+    /** The area is the desk's guess, not the post's words (see Listing.areaGuess): it is not said to anyone. */
+    areaGuess?: boolean;
     beds?: number | null;
     type?: string | null;
     address?: string | null;
@@ -255,7 +259,7 @@ export function offersSeveralAreas(text: string): boolean {
 export function askPlaceWords(a: LeadInput["ask"]): string {
   const text = (a.originalText ?? "").trim();
   const type = a.type && (!text || typeWordIn(a.type, text)) ? a.type : null;
-  const area = a.area && (!text || (wordIn(a.area, text) && !offersSeveralAreas(text))) ? a.area : null;
+  const area = !a.areaGuess && a.area && (!text || (wordIn(a.area, text) && !offersSeveralAreas(text))) ? a.area : null;
   const beds = a.beds != null ? (type ? `${a.beds} bed` : `${a.beds} bedroom`) : null;
   const what = [beds, type].filter(Boolean).join(" ") || "place";
   return area ? `${what} in ${area}` : what;
@@ -276,7 +280,8 @@ function furnishLine(raw: string | null | undefined): string | null {
 export function askLine(a: LeadInput["ask"]): string {
   const what = placeWords(a.beds, a.type, true);
   const budget = a.budget != null ? `, ${budgetPlain(a.budget, a.currency, a.listingType)}` : "";
-  return `Looking to ${a.listingType === "rent" ? "rent" : "buy"} a ${what} in ${a.area}${budget}`;
+  const place = a.areaGuess || !a.area ? what : `${what} in ${a.area}`;
+  return `Looking to ${a.listingType === "rent" ? "rent" : "buy"} a ${place}${budget}`;
 }
 
 /** The listing's price in words, e.g. "TT$3.7m" or "US$650k ≈ TT$4.41m"; null when none is listed. */

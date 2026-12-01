@@ -405,7 +405,10 @@ export function alertPriceText(l: LeadInput["listing"], listingType: "sale" | "r
 export function alertSubject(r: LeadInput, o: { test?: boolean; used?: Set<string>; aged?: boolean } = {}): string {
   const type = (r.listing.type ?? r.ask.type ?? "").trim();
   const beds = r.listing.beds ?? r.ask.beds;
-  const area = (r.listing.area ?? r.ask.area ?? "").trim();
+  const listingArea = r.listing.areaGuess ? "" : (r.listing.area ?? "").trim();
+  const askArea = r.ask.areaGuess ? "" : (r.ask.area ?? "").trim();
+  const area = listingArea || askArea;
+
   const price = alertPriceText(r.listing, r.ask.listingType);
   const parts = [o.aged ? "older lead" : "", type, beds != null ? `${beds} bed` : "", area, price ?? ""].filter((p) => p !== "");
   if (!parts.length) parts.push(shortListingTitle(r.listing));
@@ -460,8 +463,8 @@ export function fitClauses(r: LeadInput): string[] {
   const a = r.ask;
   const l = r.listing;
   const out: string[] = [];
-  const askArea = (a.area ?? "").trim().toLowerCase();
-  const listingArea = (l.area ?? "").trim();
+  const askArea = a.areaGuess ? "" : (a.area ?? "").trim().toLowerCase();
+  const listingArea = l.areaGuess ? "" : (l.area ?? "").trim();
   if (askArea && listingArea) {
     if (listingArea.toLowerCase() === askArea) out.push(`it's in ${listingArea}, the area they asked for`);
     else if (/near|drive|neighbou?r/i.test(r.reason)) {

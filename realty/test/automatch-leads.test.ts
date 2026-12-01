@@ -126,6 +126,7 @@ test("a USD ask and a rent say so: the money in US$ with TT$, and a month for a 
 test("the plain ask line: beds, the kind of place, the area and the budget; without a budget, no budget clause", () => {
   assert.equal(askLine(LEAD().ask), "Looking to buy a 3-bed townhouse in Maraval, around TT$4.3m");
   assert.equal(askLine(LEAD({}, { budget: null, beds: null, type: null }).ask), "Looking to buy a property in Maraval");
+  assert.equal(askLine(LEAD({}, { areaGuess: true }).ask), "Looking to buy a 3-bed townhouse, around TT$4.3m", "a guessed area is not said as fact");
 });
 
 /* ---------------- Short listing titles ---------------- */

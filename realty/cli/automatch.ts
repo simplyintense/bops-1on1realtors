@@ -19,13 +19,13 @@ const posts = (n: number) => `${n} post${n === 1 ? "" : "s"}`;
 function askLine(r: AutomatchRow): string {
   const a = r.ask;
   const budget = a.budget != null ? askBudgetLabel(a.budget, a.currency) : "no budget";
-  return [a.area, beds(a.beds), budget, a.type ?? "type not given", a.listingType === "rent" ? "rent" : "sale", `last seen ${dateAst(a.lastSeenAt)}`].join(" · ");
+  return [a.areaGuess ? null : a.area, beds(a.beds), budget, a.type ?? "type not given", a.listingType === "rent" ? "rent" : "sale", `last seen ${dateAst(a.lastSeenAt)}`].join(" · ");
 }
 
 function listingLine(r: AutomatchRow): string {
   const l = r.listing;
   const price = listingPriceLabel(l) ?? "no price listed";
-  return [l.title, l.area ?? "area not given", price, beds(l.beds), `agent ${l.agentName ?? "Unassigned → office"}`].join(" · ");
+  return [l.title, l.areaGuess ? "area being confirmed" : (l.area ?? "area not given"), price, beds(l.beds), `agent ${l.agentName ?? "Unassigned → office"}`].join(" · ");
 }
 
 async function main(): Promise<void> {

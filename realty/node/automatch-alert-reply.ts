@@ -166,11 +166,12 @@ export function demandContextFromAsk(ask: {
   senderPhone?: string | null;
   originalText?: string | null;
   title?: string;
-}, listing: { title?: string | null; area?: string | null; fingerprint?: string }): FeedbackContext {
+  areaGuess?: boolean;
+}, listing: { title?: string | null; area?: string | null; areaGuess?: boolean; fingerprint?: string }): FeedbackContext {
   return {
     title: listing.title ?? "a listing",
-    askArea: ask.area ?? null,
-    listingArea: listing.area ?? null,
+    askArea: ask.areaGuess ? null : (ask.area ?? null),
+    listingArea: listing.areaGuess ? null : (listing.area ?? null),
     fingerprint: listing.fingerprint ?? "",
     askSender: phoneTail(ask.senderPhone),
     askText: (ask.originalText ?? "").replace(/\+?\d[\d\s().-]*\d/g, (m) => (m.replace(/\D/g, "").length >= 7 ? "[number]" : m)).slice(0, 240) || null,

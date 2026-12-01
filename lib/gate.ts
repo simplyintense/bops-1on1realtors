@@ -197,6 +197,8 @@ export const TEACHER_APIS: readonly ApiRule[] = [
   { methods: ["POST"], match: (p) => p === "/api/realty/learn/ignore" },
   // Edit and delete a past answer (learn-actions.ts editTaught, removeTaught). Seeded rows are refused by the store.
   { methods: ["PATCH", "DELETE"], match: (p) => p === "/api/realty/learn/taught" },
+  // One Teach question answered yes or no, on a queued post or a place name (learn-actions.ts answerQuestion).
+  { methods: ["POST"], match: (p) => p === "/api/realty/learn/answer" },
 ];
 
 /** Files from public/ (a logo, icons, fonts), and the favicon: they carry nothing of the team's. Never under /api/. */

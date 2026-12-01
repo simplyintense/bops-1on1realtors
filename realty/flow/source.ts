@@ -24,6 +24,8 @@ export type Listing = {
   agentId: number;
   status: "active" | "sold" | "withdrawn";
   url: string;
+  /** The area is the desk's guess (a pending place guess), not the post's own words: staff and agents are never told it is the area. */
+  areaGuess?: boolean;
   // Optional detail for the listing audit (listing-audit.ts). Missing means the field is flagged.
   propertyKind?: PropertyKind;
   address?: string | null;
