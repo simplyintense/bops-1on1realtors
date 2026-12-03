@@ -13,6 +13,7 @@ import { CARD_PAGE_SIZE, firstParam, hrefWithParams, pageWindow, slicePage, type
 import { PaginationBar } from "../pagination-bar";
 import { Notice } from "../notice";
 import { LeadCards } from "../desk/lead-cards";
+import { PreviouslyEmailed } from "./previously-emailed";
 import { viewer } from "../viewer";
 import { HowItMatches } from "./how-it-matches";
 import { ScoreBadge } from "./score-badge";
@@ -55,9 +56,11 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
   const leadPage = slicePage(leads.cards, leadWindow);
   const leadView = { ...leads, cards: leadPage, groups: groupLeadCards(leadPage) };
   const pagePairs = slicePage(shown, pairWindow);
+  const previouslyWindow = pageWindow({ page: raw.previouslyPage, pageSize: CARD_PAGE_SIZE, total: view.previously.length });
+  const previouslyPage = slicePage(view.previously, previouslyWindow);
   const hiddenToggle = hrefWithParams("/realty/automatch", raw, { hidden: showHidden ? undefined : "1", leadsPage: undefined });
-  const strongHref = hrefWithParams("/realty/automatch", raw, { band: undefined, page: undefined, leadsPage: undefined });
-  const allHref = hrefWithParams("/realty/automatch", raw, { band: "all", page: undefined, leadsPage: undefined });
+  const strongHref = hrefWithParams("/realty/automatch", raw, { band: undefined, page: undefined, leadsPage: undefined, previouslyPage: undefined });
+  const allHref = hrefWithParams("/realty/automatch", raw, { band: "all", page: undefined, leadsPage: undefined, previouslyPage: undefined });
   const agentChips = view.owner ? agentChipsOf(view.agentCounts ?? [], all, parseOwnerAgentFilter(true, firstParam(raw, "agent"))) : null;
 
   return (
@@ -167,6 +170,19 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
                 : `No matches at ${STRONG} and above for your listings right now. Try the ${FAIR} and above view.`}
           </Notice>
         )}
+      </section>
+
+      <section className="mt-10" aria-labelledby="previously-emailed-heading">
+        <h2 id="previously-emailed-heading" className="text-2xl font-semibold">
+          Previously emailed
+        </h2>
+        <p className="rt-muted mt-2 text-sm">
+          Matches you were emailed about that are no longer active, with the reason. You are not emailed about them again.
+        </p>
+        <div className="mt-4">
+          <PreviouslyEmailed rows={previouslyPage} owner={view.owner} total={view.previously.length} />
+          {previouslyWindow.total ? <PaginationBar path="/realty/automatch" raw={raw} window={previouslyWindow} param="previouslyPage" /> : null}
+        </div>
       </section>
     </main>
   );
