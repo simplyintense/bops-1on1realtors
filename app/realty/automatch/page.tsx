@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { askBudgetLabel, FAIR, STRONG } from "@/realty/flow/automatch.ts";
 import { furnishingLabel, parseFurnishing } from "@/realty/flow/furnishing.ts";
+import { holdLabel } from "@/realty/flow/size-gate.ts";
 import { parseOwnerAgentFilter, type AgentAssignmentCount } from "@/realty/flow/automatch-scope.ts";
 import { listingPriceLabel } from "@/realty/flow/live-match.ts";
 import { dateAst } from "@/realty/node/group-posts.ts";
@@ -215,6 +216,7 @@ function PairCard({ r }: { r: AutomatchRow }) {
         <p className="rt-muted text-xs">{r.band === "strong" ? `${STRONG} and above` : `${FAIR} to ${STRONG - 1}`}</p>
         <p className="rt-muted text-xs">{r.posts === 1 ? "1 post" : `${r.posts} posts`}</p>
         {r.asked > 1 ? <p className="rt-muted text-xs">Asked {r.asked} times</p> : null}
+        {r.sizeHold ? <p className="rt-chip mt-1 inline-flex text-xs">{holdLabel(r.sizeHold)}</p> : null}
       </div>
       <p className="rt-muted text-sm md:col-span-3">{r.reason}</p>
     </li>
