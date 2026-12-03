@@ -224,17 +224,19 @@ function withBound(text: string, q: Quantity): Size {
 
 /**
  * The floor area and lot size a message states. `type` is the post's kind of place when known ("land" makes an unlabelled sq ft
- * figure a lot). The first floor figure and the first lot figure win; a later one never replaces them. Null when the text has none.
+ * figure a lot). One figure per kind: a kind stated with different figures names several things, so it is null here (no guess about
+ * which is meant; see findSizesDetailed). Null too when the text has none.
  */
 export function findSizes(raw: string | null | undefined, o: { type?: string | null } = {}): SizeFacts {
-  const { floor, lot } = findSizesDetailed(raw, o);
-  return { floor, lot };
+  const { floor, lot, ambiguous } = findSizesDetailed(raw, o);
+  return { floor: ambiguous.floor ? null : floor, lot: ambiguous.lot ? null : lot };
 }
 
 /**
- * findSizes, and whether a kind was stated more than once with different figures ("Unit 15: 906 sq ft ... Unit 16: 900 sq ft", "plot 7:
- * 10,023 sq ft, plot 30A: 24,208 sq ft"). Such a text names several things, so the first figure is a guess about which one is meant: a
- * caller that writes to a record (a CRM field) should skip an ambiguous kind. The posts' own sizes keep the first, as before.
+ * The first figure of each kind, and whether a kind was stated more than once with different figures ("Unit 15: 906 sq ft ... Unit 16:
+ * 900 sq ft", "plot 7: 10,023 sq ft, plot 30A: 24,208 sq ft"). Such a text names several things, so the first figure is a guess about
+ * which one is meant: findSizes gives no size for an ambiguous kind, and every caller that writes a size (a post's stored floor or lot,
+ * a CRM field) must do the same.
  */
 export function findSizesDetailed(raw: string | null | undefined, o: { type?: string | null } = {}): SizeFacts & { ambiguous: { floor: boolean; lot: boolean } } {
   const text = (raw ?? "").replace(/[\u00a0\u202f]/g, " ");
@@ -296,4 +298,19 @@ export function sizeLabel(sqft: number): string {
     return `${text} ${Number(text) === 1 ? "acre" : "acres"}`;
   }
   return `${Math.round(sqft).toLocaleString("en-US")} sq ft`;
+}
+
+/** A size in square feet only, always: "24,000 sq ft" (a floor area reads in sq ft, where sizeLabel turns a big one into acres). */
+export function sqftLabel(sqft: number): string {
+  return `${Math.round(sqft).toLocaleString("en-US")} sq ft`;
+}
+
+/**
+ * A size as a request words it, for a reason line: "1 acre or more" for a single figure (a minimum), "up to 2 acres" for a maximum
+ * alone, "10,000 sq ft to 25,000 sq ft" for a range. `label` words one figure (sizeLabel for a lot, sqftLabel for a floor area).
+ */
+export function askedSizeLabel(asked: Size, label: (sqft: number) => string = sizeLabel): string {
+  if (asked.min != null && asked.max != null && asked.max !== asked.min) return `${label(asked.min)} to ${label(asked.max)}`;
+  if (asked.max != null && asked.min == null) return `up to ${label(asked.max)}`;
+  return `${label((asked.min ?? asked.max) as number)}${asked.max == null ? " or more" : ""}`;
 }

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { askBudgetLabel, FAIR, STRONG } from "@/realty/flow/automatch.ts";
 import { furnishingLabel, parseFurnishing } from "@/realty/flow/furnishing.ts";
+import { holdLabel } from "@/realty/flow/size-gate.ts";
 import { parseOwnerAgentFilter, type AgentAssignmentCount } from "@/realty/flow/automatch-scope.ts";
 import { listingPriceLabel } from "@/realty/flow/live-match.ts";
 import { dateAst } from "@/realty/node/group-posts.ts";
@@ -12,6 +13,7 @@ import { CARD_PAGE_SIZE, firstParam, hrefWithParams, pageWindow, slicePage, type
 import { PaginationBar } from "../pagination-bar";
 import { Notice } from "../notice";
 import { LeadCards } from "../desk/lead-cards";
+import { PreviouslyEmailed } from "./previously-emailed";
 import { viewer } from "../viewer";
 import { HowItMatches } from "./how-it-matches";
 import { ScoreBadge } from "./score-badge";
@@ -54,9 +56,11 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
   const leadPage = slicePage(leads.cards, leadWindow);
   const leadView = { ...leads, cards: leadPage, groups: groupLeadCards(leadPage) };
   const pagePairs = slicePage(shown, pairWindow);
+  const previouslyWindow = pageWindow({ page: raw.previouslyPage, pageSize: CARD_PAGE_SIZE, total: view.previously.length });
+  const previouslyPage = slicePage(view.previously, previouslyWindow);
   const hiddenToggle = hrefWithParams("/realty/automatch", raw, { hidden: showHidden ? undefined : "1", leadsPage: undefined });
-  const strongHref = hrefWithParams("/realty/automatch", raw, { band: undefined, page: undefined, leadsPage: undefined });
-  const allHref = hrefWithParams("/realty/automatch", raw, { band: "all", page: undefined, leadsPage: undefined });
+  const strongHref = hrefWithParams("/realty/automatch", raw, { band: undefined, page: undefined, leadsPage: undefined, previouslyPage: undefined });
+  const allHref = hrefWithParams("/realty/automatch", raw, { band: "all", page: undefined, leadsPage: undefined, previouslyPage: undefined });
   const agentChips = view.owner ? agentChipsOf(view.agentCounts ?? [], all, parseOwnerAgentFilter(true, firstParam(raw, "agent"))) : null;
 
   return (
@@ -167,6 +171,19 @@ export default async function Automatch({ searchParams }: { searchParams: Promis
           </Notice>
         )}
       </section>
+
+      <section className="mt-10" aria-labelledby="previously-emailed-heading">
+        <h2 id="previously-emailed-heading" className="text-2xl font-semibold">
+          Previously emailed
+        </h2>
+        <p className="rt-muted mt-2 text-sm">
+          Matches you were emailed about that are no longer active, with the reason. You are not emailed about them again.
+        </p>
+        <div className="mt-4">
+          <PreviouslyEmailed rows={previouslyPage} owner={view.owner} total={view.previously.length} />
+          {previouslyWindow.total ? <PaginationBar path="/realty/automatch" raw={raw} window={previouslyWindow} param="previouslyPage" /> : null}
+        </div>
+      </section>
     </main>
   );
 }
@@ -215,6 +232,7 @@ function PairCard({ r }: { r: AutomatchRow }) {
         <p className="rt-muted text-xs">{r.band === "strong" ? `${STRONG} and above` : `${FAIR} to ${STRONG - 1}`}</p>
         <p className="rt-muted text-xs">{r.posts === 1 ? "1 post" : `${r.posts} posts`}</p>
         {r.asked > 1 ? <p className="rt-muted text-xs">Asked {r.asked} times</p> : null}
+        {r.sizeHold ? <p className="rt-chip mt-1 inline-flex text-xs">{holdLabel(r.sizeHold)}</p> : null}
       </div>
       <p className="rt-muted text-sm md:col-span-3">{r.reason}</p>
     </li>

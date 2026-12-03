@@ -4,7 +4,7 @@ import { MemoryAreaResolver } from "../flow/areas.ts";
 import { automatchPairs, type AutomatchAsk } from "../flow/automatch.ts";
 import { liveCrmSeam } from "../flow/crm-seam.ts";
 import { LiveCrmSource } from "../flow/live-crm.ts";
-import { normPlace, PARENT_TAG_AREA, PlaceDirectory, placeAreaRelation, placesEnabled, tagsByListing, type PlaceRow, type PlaceTag } from "../flow/places.ts";
+import { namedInListing, normPlace, PARENT_TAG_AREA, PlaceDirectory, placeAreaRelation, placesEnabled, tagsByListing, type PlaceRow, type PlaceTag } from "../flow/places.ts";
 import type { Listing } from "../flow/source.ts";
 import { Crm } from "../crm.ts";
 
@@ -190,4 +190,86 @@ test("LiveCrmSource: flag off never reads the place tables; flag on tags listing
     assert.equal(goneState.places, undefined);
     assert.deepEqual(goneState.listings, offListings);
   }
+});
+
+/** The listing's own words beat a broader tag: a Moka ask, a listing tagged only Maraval whose title or address says Moka. */
+test("namedIn: a place named in a title or address, never as a street, a landmark it is near, or part of a longer name", () => {
+  const moka = DIR.get("moka")!;
+  assert.equal(DIR.namedIn(moka, "Moka 3 bedroom house for sale"), true);
+  assert.equal(DIR.namedIn(moka, "12 Moka, Maraval"), true);
+  assert.equal(DIR.namedIn(moka, "MOKA GOLF COURSE ESTATE"), true, "a different case, and words after the name");
+  assert.equal(DIR.namedIn(moka, "5 Moka Road, Maraval"), false, "a street");
+  assert.equal(DIR.namedIn(moka, "Maraval house near Moka"), false, "near");
+  assert.equal(DIR.namedIn(moka, "Maraval house, close to Moka golf course"), false, "close to");
+  assert.equal(DIR.namedIn(moka, "off Moka Drive"), false);
+  assert.equal(DIR.namedIn(moka, "Mokalicious"), false, "a whole word only");
+  assert.equal(DIR.namedIn(moka, "Maraval 3 bed house"), false);
+  assert.equal(DIR.namedIn(moka, null), false);
+  assert.equal(DIR.namedIn(moka, ""), false);
+  // A shorter place inside a longer known name is read as the longer one.
+  const longer = new PlaceDirectory([...ROWS, P("moka-gardens", "Moka Gardens", "north-west", "maraval")], []);
+  assert.equal(longer.namedIn(longer.get("moka")!, "Moka Gardens townhouse"), false);
+  assert.equal(longer.namedIn(longer.get("moka-gardens")!, "Moka Gardens townhouse"), true);
+  // An alias counts: "St Anns" for St. Ann's.
+  assert.equal(DIR.namedIn(DIR.get("saint-anns")!, "Charming home in St Anns"), true);
+});
+
+test("namedInListing: only a specific place; umbrellas and unknown asks never", () => {
+  const l = { title: "Moka house", address: null };
+  assert.equal(namedInListing(DIR, "Moka", l)?.where, "title");
+  assert.equal(namedInListing(DIR, "moka area", l)?.place.id, "moka");
+  assert.equal(namedInListing(DIR, "Moka", { title: "House", address: "7 Moka, Maraval" })?.where, "address");
+  assert.equal(namedInListing(DIR, "North West", { title: "North West house", address: null }), null, "an umbrella is not a place");
+  assert.equal(namedInListing(DIR, "Atlantis", { title: "Atlantis house", address: null }), null);
+  assert.equal(namedInListing(DIR, "Maraval", l), null, "the title says Moka, not Maraval");
+});
+
+test("automatchPairs: a Maraval-tagged listing whose title or address names Moka is the same area for a Moka ask (30, not 15)", async () => {
+  const byTitle = LISTING({ id: "t", title: "Moka golf course house", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const byAddress = LISTING({ id: "a", title: "Lovely family home", address: "3 Moka, Maraval", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const plain = LISTING({ id: "p", title: "Lovely family home", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const street = LISTING({ id: "s", title: "Lovely family home", address: "5 Moka Road", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const near = LISTING({ id: "n", title: "Maraval home near Moka", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const ps = await automatchPairs([ASK()], [byTitle, byAddress, plain, street, near], AREAS, NOW, null, DIR);
+  const by = new Map(ps.map((p) => [p.listing.id, p]));
+  assert.equal(by.get("t")?.parts.area, 30);
+  assert.equal(by.get("t")?.areaRelation, "same");
+  assert.match(by.get("t")!.reason, /^Same area \(Moka, named in the listing's title\)/);
+  assert.equal(by.get("a")?.parts.area, 30);
+  assert.match(by.get("a")!.reason, /^Same area \(Moka, named in the listing's address\)/);
+  assert.equal(by.get("p")?.parts.area, 15, "no words of Moka: still nearby");
+  assert.equal(by.get("s")?.parts.area, 15, "a street named Moka is not Moka");
+  assert.equal(by.get("n")?.parts.area, 15, "near Moka is not in Moka");
+  assert.equal(by.get("t")!.score - by.get("p")!.score, 15, "the lift is exactly the 15 area points");
+});
+
+test("a no-budget, no-beds Moka ask: the Rosalind case goes from 40 to 55, and does not become strong", async () => {
+  const ask = ASK({ budget: null, beds: null, type: null });
+  const tagged = LISTING({ id: "r", title: "Moka Valley house", area: "Maraval", beds: 3, placeTags: tags("maraval", ["port-of-spain"]) });
+  const [after] = await automatchPairs([ask], [tagged], AREAS, NOW, null, DIR);
+  const [before] = await automatchPairs([ask], [{ ...tagged, title: "Valley house" }], AREAS, NOW, null, DIR);
+  assert.equal(after.score - before.score, 15);
+  assert.ok(after.score < 75, `${after.score} stays below strong`);
+});
+
+test("the new title rule touches only a listing whose tags put the asked place inside it: other islands and unrelated places are as before", async () => {
+  const tobago = LISTING({ id: "9", title: "Moka house", area: "Scarborough", placeTags: tags("scarborough") });
+  const westmoorings = LISTING({ id: "w", title: "Moka house", area: "Westmoorings", placeTags: tags("westmoorings") });
+  const exact = LISTING({ id: "e", title: "Moka house", area: "Moka", placeTags: tags("moka", ["maraval"]) });
+  const ps = await automatchPairs([ASK()], [tobago, westmoorings, exact], AREAS, NOW, null, DIR);
+  const by = new Map(ps.map((p) => [p.listing.id, p]));
+  assert.equal(by.has("9"), false, "Tobago never meets Trinidad, whatever the title says");
+  // Two unrelated tagged places: the old rules decide (they have always read the title), not the new rule.
+  assert.equal(by.get("w")?.reason.startsWith("Same area (Moka),"), true);
+  assert.doesNotMatch(by.get("w")!.reason, /named in the listing/);
+  // An exact tag is untouched: the same words as before.
+  assert.equal(by.get("e")?.parts.area, 30);
+  assert.doesNotMatch(by.get("e")!.reason, /named in the listing/);
+});
+
+test("with the list off the area rules are the old ones: the new title rule only reads the controlled place list", async () => {
+  const l = LISTING({ id: "t", title: "Moka golf course house", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const off = await automatchPairs([ASK()], [l], AREAS, NOW, null, null);
+  const before = await automatchPairs([ASK()], [{ ...l, placeTags: undefined }], AREAS, NOW, null);
+  assert.deepEqual(off.map((p) => [p.score, p.reason]), before.map((p) => [p.score, p.reason]));
 });

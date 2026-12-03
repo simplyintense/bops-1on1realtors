@@ -4,6 +4,7 @@ import { automatchRun, type AutomatchOpts } from "./automatch.ts";
 import { deskAdminAccess } from "./periskope-intake.ts";
 import { periskopeRoot } from "./periskope-root.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
+import { emailable } from "../flow/size-gate.ts";
 
 /**
  * The admin match digest's loader (realty/flow/admin-digest.ts builds it). Reads only: the Automatch matching the desk uses
@@ -18,7 +19,7 @@ export async function loadAdminDigest(o: AutomatchOpts = {}): Promise<AdminDiges
   const root = o.root ?? periskopeRoot(env);
   const { result } = await automatchRun({ ...o, env, root });
   const statuses = new PeriskopeStore(root).matchStatuses();
-  return buildAdminDigest(result.pairs, { statuses, baseUrl: publicBaseUrl(env) });
+  return buildAdminDigest(emailable(result.pairs), { statuses, baseUrl: publicBaseUrl(env) });
 }
 
 /**

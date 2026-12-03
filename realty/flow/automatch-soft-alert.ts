@@ -28,7 +28,8 @@ import type { Env } from "./env.ts";
  *   - the sale or rent and the kind of place line up (the matcher's eligibility), and, when the request names bedrooms, the listing's
  *     bedrooms are known and inside the asked bedrooms (not one more)
  *   - the request was posted within SOFT_ALERT_MAX_AGE_DAYS (60) calendar days (AST)
- *   - the same rows the strong alert drops are dropped here: marked pairs, 1on1 agents asking, reposts of one demand
+ *   - the same rows the strong alert drops are dropped here: marked pairs, 1on1 agents asking, reposts of one demand, and any pair the
+ *     square footage gate holds (size-gate.ts): a held pair is never emailed, strong or soft
  *
  * Off by default. Live sending needs AUTOMATCH_SOFT_ALERT_ENABLED and the ordinary AUTOMATCH_ALERT_ENABLED, plus a mail key.
  * AUTOMATCH_SOFT_ALERT_PREVIEW sends at most SOFT_PREVIEW_MAX of them, to the preview address only (no agent, no CC, no BCC), each
@@ -53,7 +54,7 @@ export const softAlertEnabled = (env: Env = {}): boolean => flagOn(env[SOFT_ALER
 export const softAlertPreview = (env: Env = {}): boolean => flagOn(env[SOFT_ALERT_PREVIEW_FLAG]);
 
 /** What the matcher knew of the pair's area: "same" (the asked place) or "nearby". Present on the node's Automatch rows. */
-export type SoftInput = AlertInput & { areaRelation?: "same" | "nearby" };
+export type SoftInput = AlertInput & { areaRelation?: "same" | "nearby"; sizeHold?: unknown };
 
 /** A softer-email record. "preview" went to the preview address only and does not count as sent. */
 export type SoftSentKind = "sent" | "preview" | "suppressed";
@@ -65,6 +66,7 @@ const postedOf = (r: SoftInput): string => r.ask.postedAt ?? r.ask.lastSeenAt;
 export function softCandidateMiss(r: SoftInput, now: Date): string | null {
   if (!r.ask.postId) return "no request id";
   if (r.ourAgent) return "a 1on1 agent's own ask";
+  if (r.sizeHold) return "held for the square footage check";
   const band = bandOf(r.score);
   if (band === "strong") return "already strong";
   if (band !== "fair") return "below fair";

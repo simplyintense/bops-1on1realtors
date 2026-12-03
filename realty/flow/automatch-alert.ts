@@ -496,6 +496,9 @@ export function fitClauses(r: LeadInput): string[] {
     else if (/near|drive|neighbou?r/i.test(r.reason)) {
       const drive = r.reason.match(/~?\d+ min drive/i)?.[0];
       out.push(`it's nearby in ${listingArea}${drive ? `, ${drive} from the area they asked for` : ", next to the area they asked for"}`);
+    } else {
+      const named = r.reason.match(/named in the listing's (title|address)/i)?.[1]?.toLowerCase();
+      if (named) out.push(`the listing's ${named} puts it in ${a.area.trim()}, the area they asked for`);
     }
   }
   if (a.beds != null && l.beds != null) {

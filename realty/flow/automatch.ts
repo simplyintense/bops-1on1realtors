@@ -6,12 +6,13 @@ import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
-import { PARENT_TAG_AREA, placeAreaRelation, type PlaceDirectory } from "./places.ts";
+import { PARENT_TAG_AREA, namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
 import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
-import { sizeLabel, type Size } from "./size.ts";
+import { askedSizeLabel, sizeLabel, type Size } from "./size.ts";
+import type { SizeHold } from "./size-gate.ts";
 
 /**
  * 1on1 CRM Automatch: WhatsApp demand (people looking, from the search store) against our active CRM listings, each pair
@@ -42,6 +43,14 @@ import { sizeLabel, type Size } from "./size.ts";
  * for a house-only ask against an apartment, a standalone ask against a townhouse or apartment, or an apartment-only ask against
  * a house. Anything else (both kinds named, "home" alone, a villa, an unknown listing type) takes no penalty.
  * Bands: 75+ strong, 50–74 fair, below 50 not shown.
+ *
+ * Square footage (size-gate.ts) is a firm check, not a score part, and it runs before the feedback and the folding: when the request
+ * names a floor area (or, failing that, a lot size), a listing far too small or far too big is dropped from every count and list. A
+ * listing a little under the ask (down to 75% of the least asked) is held for the agent to confirm the client can go smaller, and one
+ * with no floor area or lot size listed, or a commercial listing whose floor area is just its land figure, is held for verification.
+ * A held pair is never emailed to an agent. A request with no size is scored exactly as before. A text naming several different figures
+ * for one kind stores no size for that kind (flow/size.ts): on a request it is "no size asked"; on a listing it is "no size listed", so
+ * the pair is held for verification.
  *
  * Reposts that hit the same listing are one row (foldSameSenderPairs): the same request from one sender (near-identical
  * text, or the same sender with the same sale or rent, beds, budget within 15% and posted within 14 days). The row is the
@@ -113,6 +122,8 @@ export type AutomatchAsk = {
   text?: string;
   /** The area is a pending place guess, not the post's own words: staff copy must not present it as a fact. */
   areaGuess?: boolean;
+  /** The floor area asked, canonical sq ft (a single figure is a minimum; "up to" is a max alone), read like the lot. Absent: none asked. */
+  floor?: Size;
 };
 
 export type AreaRelation = "same" | "nearby";
@@ -124,7 +135,8 @@ export type ScoreParts = { price: number; area: number; beds: number; saleRent: 
  */
 export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null } };
 export type Band = "strong" | "fair";
-export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation };
+/** `sizeHold` is set when the square footage gate (size-gate.ts) holds the pair for the agent to confirm before it is sent. */
+export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation; sizeHold?: SizeHold };
 /**
  * One row after folding: the representative pair of one request's reposts on a listing (the marked copy, else the best), the posts
  * they add up to, and every folded ask's id (the representative's included), so a link to any of them still finds the row.
@@ -280,10 +292,7 @@ export function lotFit(asked: Size | null | undefined, listingSqft: number | nul
   if (!asked || (asked.min == null && asked.max == null)) return null;
   if (listingSqft == null || !Number.isFinite(listingSqft) || listingSqft <= 0) return null;
   const have = sizeLabel(listingSqft);
-  const want =
-    asked.min != null && asked.max != null && asked.max !== asked.min ? `${sizeLabel(asked.min)} to ${sizeLabel(asked.max)}`
-    : asked.max != null && asked.min == null ? `up to ${sizeLabel(asked.max)}`
-    : `${sizeLabel((asked.min ?? asked.max) as number)}${asked.max == null ? " or more" : ""}`;
+  const want = askedSizeLabel(asked);
   if (asked.min != null && listingSqft < asked.min) {
     const short = (asked.min - listingSqft) / asked.min;
     return { points: LOT_WEIGHT * Math.max(0, 1 - short / LOT_BAND), text: `${have} lot, ${Math.round(short * 100)}% under the ${want} asked` };
@@ -375,11 +384,14 @@ export async function automatchPairs(
       const relOld = l.legacyArea && places ? ourAreaRelation(ctx, { ...l, area: l.legacyArea }) : null;
       const rel = relNow?.tier === "same-area" || !relOld ? relNow : relOld?.tier === "same-area" || !relNow ? relOld : relNow;
       // Inside (Moka ask, Maraval-only listing) is nearby; when the old rules already call it a neighbour, their reason (drive time) is kept.
-      const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour";
+      // The listing's own title or address naming the asked place beats a broader tag (Moka ask, a listing tagged only Maraval): same area, 30.
+      const named = byTag?.kind === "inside" ? namedInListing(places!, area, l) : null;
+      const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour" && !named;
       if (byTag && byTag.kind !== "outside" && !keepOld) {
         if (byTag.kind === "never") continue;
         const label = ask.areaGuess ? null : ask.area;
-        const tagged = byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
+        const tagged = named ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: `Same area (${label ? `${label}, ` : ""}named in the listing's ${named.where})` } }
+          : byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
           : byTag.kind === "parent-tag" ? { areaRelation: "same" as const, area: { points: PARENT_TAG_AREA, text: `In ${byTag.place.name} (listed in ${l.area || byTag.via.name})` } }
           : byTag.kind === "inside" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${byTag.place.name} is in ${byTag.via.name}` } }
           : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})` } };
@@ -507,6 +519,9 @@ export type DemandRow = {
   /** The lot size the ask states, canonical sq ft (flow/size.ts): a single figure is the min, "up to" the max alone. */
   lotSqftMin?: number | null;
   lotSqftMax?: number | null;
+  /** The floor area the ask states, canonical sq ft: read like the lot (a single figure is the min, "up to" the max alone). */
+  floorSqftMin?: number | null;
+  floorSqftMax?: number | null;
   status?: string | null;
   senderPhone?: string | null;
   timesSeen?: number | null;
@@ -606,6 +621,7 @@ export function askOf(d: DemandRow): AutomatchAsk | null {
     beds: d.beds,
     ...(d.bedsMax != null ? { bedsMax: d.bedsMax } : {}),
     ...(d.lotSqftMin != null || d.lotSqftMax != null ? { lot: { min: d.lotSqftMin ?? null, max: d.lotSqftMax ?? null } } : {}),
+    ...(d.floorSqftMin != null || d.floorSqftMax != null ? { floor: { min: d.floorSqftMin ?? null, max: d.floorSqftMax ?? null } } : {}),
     budget: d.price,
     currency: d.currency?.toUpperCase() === "USD" ? "USD" : "TTD",
     type: d.type,

@@ -12,7 +12,7 @@ import { placeKey, withTaught, type AreaTeachFile, type TaughtAreas } from "../f
 import { closestPlace, placeCandidates, placeSnippets, type PlaceCandidate, type PlaceGuess } from "../flow/place-guess.ts";
 import type { FlagInput, FlaggedMatch } from "../flow/flag-match.ts";
 import { looksLikeEmptyListingAsk, reparsePost, type KindOverride, type PostRecord } from "../flow/periskope.ts";
-import { findSizes } from "../flow/size.ts";
+import { findSizesDetailed } from "../flow/size.ts";
 import { dateAst } from "./group-posts.ts";
 import { resolveAreaKnowledge } from "./area-knowledge-store.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
@@ -274,13 +274,15 @@ type SizeCols = Pick<Item, "floorSqftMin" | "floorSqftMax" | "lotSqftMin" | "lot
 /**
  * A row's floor and lot size. A size the post already holds is kept as it is; a kind it holds none of (a post stored before sizes
  * were read, or one whose text had none) is read from the original text. Each kind fills only when empty: the stored figure is
- * never replaced.
+ * never replaced. A kind the text states with different figures ("Office 1: 240 sq ft, Office 4: 280 sq ft") is left empty: the
+ * text names several things, and the first figure would be a guess.
  */
 function sizesOf(raw: SourceRow, text: string, type: string | null): SizeCols {
   const stored = { floorMin: num(raw.floorSqftMin), floorMax: num(raw.floorSqftMax), lotMin: num(raw.lotSqftMin), lotMax: num(raw.lotSqftMax) };
   const needFloor = stored.floorMin == null && stored.floorMax == null;
   const needLot = stored.lotMin == null && stored.lotMax == null;
-  const read = text && (needFloor || needLot) ? findSizes(text, { type }) : { floor: null, lot: null };
+  const found = text && (needFloor || needLot) ? findSizesDetailed(text, { type }) : null;
+  const read = found ? { floor: found.ambiguous.floor ? null : found.floor, lot: found.ambiguous.lot ? null : found.lot } : { floor: null, lot: null };
   return {
     floorSqftMin: needFloor ? (read.floor?.min ?? null) : stored.floorMin,
     floorSqftMax: needFloor ? (read.floor?.max ?? null) : stored.floorMax,

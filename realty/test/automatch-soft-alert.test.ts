@@ -104,6 +104,13 @@ test("candidate: each rule that rules a pair out", () => {
   assert.equal(softCandidateMiss(noId, NOW), "no request id");
 });
 
+test("candidate: a pair held by the square footage gate is never a candidate", () => {
+  const held: SoftInput = { ...row(), sizeHold: { kind: "verify", text: "Floor area not listed: verify it before sending" } };
+  assert.equal(softCandidateMiss(held, NOW), "held for the square footage check");
+  assert.equal(buildSoftAutoMatchAlerts([held], OPTS).alerts.length, 0);
+  assert.equal(buildSoftAutoMatchAlerts([row(), { ...held, ask: { ...held.ask, postId: "bbbbbbbbbbbbbbbbbbbbbbbb" }, listingKey: "url:https://1on1realtors.com/property/other" }], OPTS).alerts.length, 1, "the held one is dropped, the other stays");
+});
+
 test("candidate: the age cap is 60 calendar days in AST", () => {
   const dayMs = 86_400_000;
   const at = (days: number) => new Date(NOW.getTime() - days * dayMs).toISOString();
