@@ -445,6 +445,13 @@ test("the pure fit line: area (same or nearby), beds (asked, in a range, or one 
   assert.equal(matchFitText(ROW({}, {}, { price: 4_300_000 })).includes("it's right at their budget"), true);
   assert.equal(matchFitText(ROW({}, { listingType: "rent", budget: 9000, currency: "TTD" }, { price: 8000 })).includes("it's TT$1,000 a month under their budget."), true);
   assert.equal(matchFitText(ROW({ score: 60 })).startsWith("This could be a fit: "), true);
+  assert.equal(
+    fitClauses(ROW({ reason: "Same area (Moka, named in the listing's title), 3 beds as asked" }, { area: "Moka" }, { area: "Maraval" }))[0],
+    "the listing's title puts it in Moka, the area they asked for",
+    "an area the listing's title names says so, since its area field is another place",
+  );
+  assert.equal(fitClauses(ROW({ reason: "Same area (Moka, named in the listing's address), 3 beds as asked" }, { area: "Moka" }, { area: "Maraval" }))[0], "the listing's address puts it in Moka, the area they asked for");
+  assert.equal(fitClauses(ROW({}, { area: "Moka" }, { area: "Maraval" })).some((c) => /puts it in/.test(c)), false, "no such line when the reason does not say it");
   assert.deepEqual(fitClauses(ROW({}, { area: "", beds: null, budget: null }, { area: null, beds: null, price: null })), []);
   assert.equal(matchFitText(ROW({}, { area: "", beds: null, budget: null }, { area: null, beds: null, price: null })), "This is a strong fit.");
 });
