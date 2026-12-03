@@ -11,6 +11,7 @@ import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } fr
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
+import { sizeLabel, type Size } from "./size.ts";
 
 /**
  * 1on1 CRM Automatch: WhatsApp demand (people looking, from the search store) against our active CRM listings, each pair
@@ -26,7 +27,13 @@ import type { Listing } from "./source.ts";
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
- * The parts add up to at most 100 and the score is their rounded sum. On a rental, a furnished/FFE vs unfurnished mismatch
+ *   lot 25      only when the ask states a lot size AND the listing has one (CRM lot_size_value + lot_size_unit, else a lot_size text that
+ *               reads as a size). A lot at or above the asked size (a single figure is a minimum) is full; below it, linear down to 0 at
+ *               20% short (LOT_BAND, the price band). A range asked is full inside it and falls away 20% past either end. If either
+ *               side has no lot size the part is absent: no points and no penalty, and the pair is scored exactly as before. Floor
+ *               area is read and stored but not scored.
+ * The parts add up to at most 100 and the score is their rounded sum. With the lot part present the sum is out of 125, so it is
+ * scaled by 100/125 (totalScore): a pair is measured against what could be checked, and STRONG and FAIR keep their meaning. On a rental, a furnished/FFE vs unfurnished mismatch
  * (either direction) then takes off 15 (FURNISHING_MISMATCH_PENALTY), and the score is capped below strong
  * (FURNISHING_MISMATCH_SCORE_CAP, 74) so it cannot be emailed as a strong match. A listing marked furnishing-flexible
  * (willing to furnish or unfurnish) takes no penalty and no cap. FF and FFE score the same both ways. Semi-furnished,
@@ -47,6 +54,12 @@ export const STRONG = 75;
 export const FAIR = 50;
 
 export const WEIGHT = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5 } as const;
+/** The lot-size part's weight: the same as price. Scored only when both the ask and the listing give a lot size. */
+export const LOT_WEIGHT = WEIGHT.price;
+/** A lot short of the ask (or past a range's top) loses points linearly to 0 at this share off: the same 20% as the price band. */
+export const LOT_BAND = PRICE_BAND;
+/** The other parts' most points (price, area, beds, sale/rent, kind and recency's 15). With a lot part the sum is out of this plus LOT_WEIGHT. */
+export const BASE_POINTS = 100;
 /** A kind mismatch (kindMismatchPenalty) loses this many points. There is no cap on the score for it. */
 export const KIND_MISMATCH_PENALTY = 30;
 /** Two asks fold as reposts when their budgets are within this share of the larger (TT$ at fx.ts's rate). */
@@ -94,6 +107,8 @@ export type AutomatchAsk = {
   postedAt?: string;
   sender?: string;
   posts?: number;
+  /** The lot size asked, canonical sq ft (a single figure is a minimum; "up to" is a max alone). Absent: none asked, so no lot part. */
+  lot?: Size;
   /** The WhatsApp message text, used to fold a cross-group repost when the sender is missing. */
   text?: string;
   /** The area is a pending place guess, not the post's own words: staff copy must not present it as a fact. */
@@ -101,7 +116,8 @@ export type AutomatchAsk = {
 };
 
 export type AreaRelation = "same" | "nearby";
-export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number };
+/** `lot` is present only when the ask and the listing both gave a lot size; absent means "not compared", not 0. */
+export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number };
 /**
  * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it, so
  * reapplyPenalties can put them back after the agents' feedback rescored a pair from its parts. Absent when there was none.
@@ -218,12 +234,13 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
     recency = { points: recencyPoints(days), text: days < 1 ? "posted today" : `posted ${plural(Math.floor(days), "day")} ago` };
   }
 
-  const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points };
+  const lot = lotFit(ask.lot, l.lotSqft);
+  const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points, ...(lot ? { lot: lot.points } : {}) };
   const flexible = listingIsFurnishingFlexible(l);
   const rawFurnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
   const furnish = flexible && rawFurnish.points > 0 ? { points: 0, text: "furnishing flexible (no penalty)" } : rawFurnish;
   const kindPenalty = kindMismatchPenalty(ask, l);
-  const bits = [area.text, beds.text, price.text, recency.text, furnish.text, kindPenalty.text];
+  const bits = [area.text, beds.text, price.text, lot?.text, recency.text, furnish.text, kindPenalty.text];
   let score = Math.min(100, Math.max(0, totalScore(parts) - furnish.points - kindPenalty.points));
   if (furnish.points > 0 && score > FURNISHING_MISMATCH_SCORE_CAP) {
     score = FURNISHING_MISMATCH_SCORE_CAP;
@@ -255,9 +272,38 @@ export function reapplyPenalties<T extends AutomatchPair>(pairs: readonly T[]): 
   );
 }
 
-/** A row's score from its parts: their sum, rounded and kept to 0–100. */
+/**
+ * The lot part for a pair, or null when it is not compared (the ask states no lot size, or the listing has none). The listing's lot
+ * against the ask: inside it is full LOT_WEIGHT; short of the least asked (or past the most), linear down to 0 at LOT_BAND off. Pure.
+ */
+export function lotFit(asked: Size | null | undefined, listingSqft: number | null | undefined): { points: number; text: string } | null {
+  if (!asked || (asked.min == null && asked.max == null)) return null;
+  if (listingSqft == null || !Number.isFinite(listingSqft) || listingSqft <= 0) return null;
+  const have = sizeLabel(listingSqft);
+  const want =
+    asked.min != null && asked.max != null && asked.max !== asked.min ? `${sizeLabel(asked.min)} to ${sizeLabel(asked.max)}`
+    : asked.max != null && asked.min == null ? `up to ${sizeLabel(asked.max)}`
+    : `${sizeLabel((asked.min ?? asked.max) as number)}${asked.max == null ? " or more" : ""}`;
+  if (asked.min != null && listingSqft < asked.min) {
+    const short = (asked.min - listingSqft) / asked.min;
+    return { points: LOT_WEIGHT * Math.max(0, 1 - short / LOT_BAND), text: `${have} lot, ${Math.round(short * 100)}% under the ${want} asked` };
+  }
+  if (asked.max != null && listingSqft > asked.max) {
+    const over = (listingSqft - asked.max) / asked.max;
+    return { points: LOT_WEIGHT * Math.max(0, 1 - over / LOT_BAND), text: `${have} lot, ${Math.round(over * 100)}% over the ${want} asked` };
+  }
+  return { points: LOT_WEIGHT, text: `${have} lot ${asked.min != null && asked.max == null ? "meets" : "fits"} the ${want} asked` };
+}
+
+/**
+ * A row's score from its parts: their sum, rounded and kept to 0–100. With a lot part the sum is out of BASE_POINTS + LOT_WEIGHT, so it
+ * is scaled back to 100; without one it is the plain sum, as it always was.
+ */
 export function totalScore(parts: ScoreParts): number {
-  return Math.min(100, Math.max(0, Math.round(Object.values(parts).reduce((a, b) => a + b, 0))));
+  const { lot, ...rest } = parts;
+  const base = Object.values(rest).reduce((a, b) => a + b, 0);
+  const sum = lot == null ? base : ((base + lot) * BASE_POINTS) / (BASE_POINTS + LOT_WEIGHT);
+  return Math.min(100, Math.max(0, Math.round(sum)));
 }
 
 /** The pairs' order: best score first, then the newer ask, then the listing's title. */
@@ -458,6 +504,9 @@ export type DemandRow = {
   firstSentAt?: string | null;
   /** The most beds of a range the ask gave (beds is the least). */
   bedsMax?: number | null;
+  /** The lot size the ask states, canonical sq ft (flow/size.ts): a single figure is the min, "up to" the max alone. */
+  lotSqftMin?: number | null;
+  lotSqftMax?: number | null;
   status?: string | null;
   senderPhone?: string | null;
   timesSeen?: number | null;
@@ -556,6 +605,7 @@ export function askOf(d: DemandRow): AutomatchAsk | null {
     ...(!parsed && guessed ? { areaGuess: true as const } : {}),
     beds: d.beds,
     ...(d.bedsMax != null ? { bedsMax: d.bedsMax } : {}),
+    ...(d.lotSqftMin != null || d.lotSqftMax != null ? { lot: { min: d.lotSqftMin ?? null, max: d.lotSqftMax ?? null } } : {}),
     budget: d.price,
     currency: d.currency?.toUpperCase() === "USD" ? "USD" : "TTD",
     type: d.type,
