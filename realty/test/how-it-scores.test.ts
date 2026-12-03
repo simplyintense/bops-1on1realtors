@@ -54,7 +54,7 @@ test("the guide's thresholds, weights and penalties are the live scoring constan
 
 test("worked examples are computed by scorePair, not hardcoded", () => {
   const examples = workedExamples();
-  assert.equal(examples.length, 4);
+  assert.equal(examples.length, 5);
   const [close, nearby] = examples;
   assert.ok(close && nearby);
   const closeAgain = workedExamples()[0]!;
