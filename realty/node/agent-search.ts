@@ -7,6 +7,10 @@ import type { CoBrokeHit } from "../flow/market-search.ts";
 import { staffMarketSearch } from "./market-desk.ts";
 import { requestIdOf } from "./periskope-store.ts";
 import { SearchInputError, searchInputFrom, withSearchStore, type Side, type SearchInput, type SearchRow } from "./search-store.ts";
+import type { PlaceIndex } from "../flow/place-index.ts";
+import { rowPlaceOf, type AreaPlace } from "../flow/search-places.ts";
+import { furnishedCodeOf, type FurnishedCode } from "../flow/search-filters.ts";
+import { placeIndexFor, readAreaFilter } from "./search-places.ts";
 
 /**
  * The read-only search the 1on1 Realtors staff MCP calls, server to server, so signed-in realtors can search the WhatsApp
@@ -16,9 +20,16 @@ import { SearchInputError, searchInputFrom, withSearchStore, type Side, type Sea
  * wrappers over the handlers here.
  *
  * What an agent gets for a WhatsApp row: the allow-list below (sender name and phone, dates, the parsed fields, the notes
- * clipped, the firm) and deskUrl, the desk page of the original message. Never the original text, the group or group name,
- * the chat id, the message ids, the explanation, status, priority or category. Ignored and parked rows are never returned or
- * counted. beds is "at least" for WhatsApp rows (SearchInput.bedsAtLeast); the owner's search stays exact.
+ * clipped, the firm, the floor and lot sizes in sq ft, the furnished code FF/FFE/SF/UF read from the post, and the place and region
+ * the row's text names) and deskUrl, the desk page of the original message. Never the original text or the wording the furnished
+ * code was read from, the group or group name, the chat id, the message ids, the explanation, status, priority or category. Ignored
+ * and parked rows are never returned or counted. beds is "at least" for WhatsApp rows (SearchInput.bedsAtLeast); the owner's search
+ * stays exact.
+ *
+ * The area is read through the CRM's place list when DESK_CONTROLLED_PLACES is on (search-places.ts): an area that names a place
+ * matches the places inside it, and the reply's `place` ({name, kind, region}) says how it was read when the area named a place; without it the text was searched as typed. The
+ * style, usage, features, furnished status, floor size and lot size filters are on the WhatsApp rows only: the external listings
+ * are skipped for them (external.reason says so), and source=external with one of them is a 400.
  *
  * Supply also carries other agencies' listings from the external-sites market search (staffMarketSearch, the same call the
  * staff market page makes), when source is "external" or "all". Those rows are asked for on the first page only, after the
@@ -36,7 +47,10 @@ export const AGENT_SEARCH_MAX_LIMIT = 50;
 export const AGENT_NOTES_MAX = 280;
 export const AGENT_SNAPSHOT_MAX_GROUPS = 100;
 
-/** The fields a WhatsApp row carries from the store. Built by picking these keys, never by deleting others. */
+/**
+ * The fields a WhatsApp row carries. Built by picking these keys, never by deleting others. furnishing (FF, FFE, SF or UF, from the
+ * post's wording; never the wording itself), place and region (the CRM place the row's text names) are computed, not stored.
+ */
 export const AGENT_ROW_KEYS = [
   "id",
   "kind",
@@ -57,10 +71,30 @@ export const AGENT_ROW_KEYS = [
   "propertyClass",
   "notes",
   "firm",
+  "floorSqftMin",
+  "floorSqftMax",
+  "lotSqftMin",
+  "lotSqftMax",
+  "furnishing",
+  "place",
+  "region",
 ] as const;
 
+const COMPUTED_ROW_KEYS = ["furnishing", "place", "region"] as const;
+
 /** A WhatsApp row as the agent sees it: the picked fields, the source, and the link to the original message in the desk. */
-export type AgentRow = Pick<SearchRow, (typeof AGENT_ROW_KEYS)[number]> & { source: "whatsapp"; deskUrl: string | null };
+export type AgentRow = Pick<SearchRow, Exclude<(typeof AGENT_ROW_KEYS)[number], (typeof COMPUTED_ROW_KEYS)[number]>> & {
+  furnishing: FurnishedCode | null;
+  place: string | null;
+  region: string | null;
+  source: "whatsapp";
+  deskUrl: string | null;
+};
+
+/** The reply's `place` key: how the area was read ({name, kind, region}), when it named a CRM place. Nothing otherwise. */
+function placeKey(place: AreaPlace | null): { place?: AreaPlace } {
+  return place ? { place } : {};
+}
 
 export type SnapshotGroup = {
   area: string;
@@ -112,12 +146,23 @@ export function deskPostUrl(base: string, messageIds: readonly string[]): string
   return first ? `${base}/realty/posts/${requestIdOf(first)}` : null;
 }
 
-/** The WhatsApp row: exactly AGENT_ROW_KEYS, the notes clipped, and the source and deskUrl. Never the text, group or chat. */
-export function agentRow(row: SearchRow, base: string): AgentRow {
-  const out = {} as Record<(typeof AGENT_ROW_KEYS)[number], unknown>;
-  for (const key of AGENT_ROW_KEYS) out[key] = row[key];
+/**
+ * The WhatsApp row: exactly AGENT_ROW_KEYS, the notes clipped, the furnished code, the place and region (null without a place list),
+ * and the source and deskUrl. Never the text, the wording it was read from, the group or the chat.
+ */
+export function agentRow(row: SearchRow, base: string, places: PlaceIndex | null = null): AgentRow {
+  const out: Record<string, unknown> = {};
+  for (const key of AGENT_ROW_KEYS) if (!(COMPUTED_ROW_KEYS as readonly string[]).includes(key)) out[key] = row[key as keyof SearchRow];
   out.notes = clipNotes(row.notes);
-  return { ...out, source: "whatsapp", deskUrl: deskPostUrl(base, row.messageIds) } as AgentRow;
+  const where = rowPlaceOf(places, row);
+  return {
+    ...out,
+    furnishing: furnishedCodeOf(row.notes, row.originalText),
+    place: where.place,
+    region: where.region,
+    source: "whatsapp",
+    deskUrl: deskPostUrl(base, row.messageIds),
+  } as AgentRow;
 }
 
 /* ---------------- parameters ---------------- */
@@ -324,17 +369,41 @@ export function mergeExternal<T extends ListingKey & { alsoListedOn?: AlsoListed
   return { desk: out, external: kept };
 }
 
-/** What the market search is asked through. The default is staffMarketSearch with this server's settings; tests pass a fake. */
-export type AgentDeps = { market?: (c: DeskCriteria) => Promise<DeskResult> };
+/**
+ * What the search is asked through. market: the market search (the default is staffMarketSearch with this server's settings; tests
+ * pass a fake). places: the CRM place list for the area and the rows (the default reads it with this server's settings; null when
+ * the flag is off or the list can't be read).
+ */
+export type AgentDeps = { market?: (c: DeskCriteria) => Promise<DeskResult>; places?: () => Promise<PlaceIndex | null> };
 
 function sourceParam(params: URLSearchParams): ExternalSource | null {
   const raw = params.get("source")?.trim() || "all";
   return raw === "whatsapp" || raw === "external" || raw === "all" ? raw : null;
 }
 
+export const WHATSAPP_ONLY_REASON = "These filters are only on the WhatsApp search.";
+
+/**
+ * Whether a search asks for something only the WhatsApp rows can answer: style, usage, features, furnished status, floor size or lot
+ * size. The market listings have none of those, so the external search is skipped (and source=external is a 400).
+ */
+export function whatsappOnlyFilter(input: SearchInput): boolean {
+  return !!(
+    input.style ||
+    input.usage ||
+    input.features?.length ||
+    input.furnishedStatus ||
+    input.minSquareFeet != null ||
+    input.maxSquareFeet != null ||
+    input.minLotSize != null ||
+    input.maxLotSize != null
+  );
+}
+
 /** The market hits for this request, with the status the response reports. Never throws: a failure is a status, not an error. */
 async function externalListings(input: SearchInput, offset: number, deps: AgentDeps, env: Env): Promise<{ status: ExternalStatus; reason?: string; hits: CoBrokeHit[] }> {
   if (offset > 0) return { status: "skipped", reason: "External listings are only on the first page.", hits: [] };
+  if (whatsappOnlyFilter(input)) return { status: "skipped", reason: WHATSAPP_ONLY_REASON, hits: [] };
   const plan = externalPlan(input);
   if ("skip" in plan) return { status: "skipped", reason: plan.skip, hits: [] };
   const market = deps.market ?? ((c: DeskCriteria) => staffMarketSearch(c, { env }));
@@ -386,12 +455,20 @@ export async function agentSearch(req: AgentRequest, root: string, env: Env, dep
     throw e;
   }
   const offset = input.offset ?? 0;
-  // beds is "at least" here (WhatsApp rows and the market alike); the owner's search keeps it exact.
-  const result = withSearchStore(root, (store) => store.search({ ...input, kind, limit, offset, excludeStatus: true, bedsAtLeast: true }));
-  const desk: DeskRow[] = source === "external" ? [] : result.rows.map((r) => agentRow(r, base));
+  if (source === "external" && whatsappOnlyFilter(input)) return bad(WHATSAPP_ONLY_REASON);
+  // The area is read through the CRM's place list (null: the old text). beds is "at least" here (WhatsApp rows and the market
+  // alike); the owner's search keeps it exact.
+  const places = await (deps.places ?? (() => placeIndexFor(env)))();
+  const { result, place } = withSearchStore(root, (store) => {
+    const read = readAreaFilter(store, { ...input, kind }, places);
+    return { result: store.search({ ...read.input, kind, limit, offset, excludeStatus: true, bedsAtLeast: true }), place: read.place };
+  });
+  const desk: DeskRow[] = source === "external" ? [] : result.rows.map((r) => agentRow(r, base, places));
+  // How the area was read, when it named a place. Absent when the text was searched as typed (no place list, or no place named).
+  const placeReply = placeKey(place);
 
   if (kind !== "supply" || source === "whatsapp") {
-    return { status: 200, body: { kind, total: result.total, limit, offset, rows: desk } };
+    return { status: 200, body: { kind, total: result.total, limit, offset, rows: desk, ...placeReply } };
   }
 
   const ext = await externalListings(input, offset, deps, env);
@@ -409,6 +486,7 @@ export async function agentSearch(req: AgentRequest, root: string, env: Env, dep
       rows: [...merged.desk, ...extRows],
       totals: { whatsapp: result.total, external: merged.external.length },
       external,
+      ...placeReply,
     },
   };
 }
@@ -460,7 +538,11 @@ export function snapshotGroups(
   return out.slice(0, limit);
 }
 
-export function agentSnapshot(req: AgentRequest, root: string, env: Env): AgentReply {
+/**
+ * The market counts by area. The area is read through `places` (the CRM place list, from placeIndexFor; the route reads it, so
+ * this stays synchronous): an area that names a place counts every area inside it, and the reply then says how it was read (place).
+ */
+export function agentSnapshot(req: AgentRequest, root: string, env: Env, places: PlaceIndex | null = null): AgentReply {
   if (!bearerOk(req.authorization, env)) return UNAUTHORIZED;
   const { params } = req;
 
@@ -482,6 +564,17 @@ export function agentSnapshot(req: AgentRequest, root: string, env: Env): AgentR
     if (e instanceof SearchInputError) return bad(e.message);
     throw e;
   }
-  const rows = withSearchStore(root, (store) => store.snapshotRows({ kind, area: input.area, listingType: input.listingType, from: input.from, to: input.to }));
-  return { status: 200, body: { kind, groups: snapshotGroups(rows) } };
+  const { rows, place } = withSearchStore(root, (store) => {
+    const read = readAreaFilter(store, { kind, area: input.area, listingType: input.listingType, from: input.from, to: input.to }, places);
+    const r = store.snapshotRows({
+      kind,
+      area: read.input.area,
+      areaValues: read.input.areaValues,
+      listingType: input.listingType,
+      from: input.from,
+      to: input.to,
+    });
+    return { rows: r, place: read.place };
+  });
+  return { status: 200, body: { kind, groups: snapshotGroups(rows), ...placeKey(place) } };
 }

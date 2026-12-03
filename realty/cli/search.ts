@@ -7,7 +7,12 @@ import { filterParams, hasFlag, searchRoot } from "./search-args.ts";
  *   node --experimental-strip-types realty/cli/search.ts --kind supply --area maraval --min-price 1000000 --beds 3
  *   --kind supply|demand|vague  --q TEXT  --area X  --development X  --min-price N  --max-price N  --beds N
  *   --type T  --listing-type sale|rent|shortlet  --agent NAME-or-PHONE  --group NAME  --from YYYY-MM-DD  --to YYYY-MM-DD
+ *   --style apartment-townhouse|house|land|office-building|office-space|venue|warehouse
+ *   --usage residential|commercial|agricultural  --features pool,gym (comma list; all must be present)
+ *   --furnished-status FF|FFE|SF|UF  --min-square-feet N  --max-square-feet N
+ *   --min-lot-size N  --max-lot-size N  --lot-size-unit acres|sq_ft (required with a lot size bound)
  *   --limit N  --offset N  --json  --root DIR
+ * The area is matched as typed (the CRM place list is read by the API and the page, not by this tool).
  * Times are AST. Phone numbers and text are printed to this terminal only; nothing is logged.
  */
 

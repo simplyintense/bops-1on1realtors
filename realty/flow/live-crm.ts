@@ -1,4 +1,5 @@
 import { PlaceDirectory, placesEnabled, primaryPlaceName, tagsByListing, type ListingPlaceRow, type PlaceAliasRow, type PlaceRow, type PlaceTag } from "./places.ts";
+import { PlaceIndex } from "./place-index.ts";
 import { Crm, crmEnv, type CrmClientDemand } from "../crm.ts";
 import type { Currency, Inquiry, ListingType } from "./engine.ts";
 import type { CrmSource, FlowAgent, Listing } from "./source.ts";
@@ -29,6 +30,8 @@ const PAGE = 1000;
 const MAX_ROWS = 20_000;
 /** agents(), listings() and inquiries() in one tick share one read of the property tables. */
 const CACHE_MS = 30_000;
+/** The CRM's place list (placeList) is read at most this often. */
+const PLACE_LIST_MS = 10 * 60_000;
 
 const BUNDLE_TABLES = ["properties", "property_agents", "images", "locations"];
 
@@ -93,6 +96,7 @@ export class LiveCrmSource implements CrmSource {
   /** DESK_CONTROLLED_PLACES: read the CRM's place list and listing tags with the properties (read only). */
   private readonly places: boolean;
   private directory: PlaceDirectory | null = null;
+  private placeCache: { at: number; list: Promise<PlaceIndex | null> } | null = null;
   /** When the structured lot columns are tried again after the CRM refused them (ms; 0: try now). */
   private lotRetryAt = 0;
 
@@ -259,15 +263,40 @@ export class LiveCrmSource implements CrmSource {
     return this.crm.readAll("properties", PROPERTY_COLS);
   }
 
+  /**
+   * The CRM's place list for the WhatsApp search: the places and their old spellings only (no listing tags, no properties). Read
+   * only, and kept PLACE_LIST_MS. Null when DESK_CONTROLLED_PLACES is off, or when the read fails (the search then uses the old text).
+   */
+  placeList(): Promise<PlaceIndex | null> {
+    if (!this.places) return Promise.resolve(null);
+    if (!this.placeCache || this.now() - this.placeCache.at >= PLACE_LIST_MS) {
+      this.placeCache = { at: this.now(), list: this.readPlaceList().catch(() => null) };
+    }
+    return this.placeCache.list;
+  }
+
+  private async readPlaceList(): Promise<PlaceIndex | null> {
+    const { places, aliases } = await this.readPlaceTables();
+    return places.length ? new PlaceIndex(places, aliases) : null;
+  }
+
+  /** The place and alias tables, as the CRM sends them. A refused read throws (the callers turn that into null). */
+  private async readPlaceTables(): Promise<{ places: PlaceRow[]; aliases: PlaceAliasRow[] }> {
+    const [places, aliases] = await Promise.all([
+      this.crm.readAll("places", "id,slug,name,kind,umbrella_slug,parent_id,active"),
+      this.pages("place_aliases", "place_id,alias_norm", "alias_norm.asc"),
+    ]);
+    return { places: places as unknown as PlaceRow[], aliases: aliases as unknown as PlaceAliasRow[] };
+  }
+
   private async loadPlaces(): Promise<{ directory: PlaceDirectory; tags: Map<string, PlaceTag[]> } | null> {
     try {
-      const [places, aliases, tags] = await Promise.all([
-        this.crm.readAll("places", "id,slug,name,kind,umbrella_slug,parent_id,active"),
-        this.pages("place_aliases", "place_id,alias_norm", "alias_norm.asc"),
+      const [{ places, aliases }, tags] = await Promise.all([
+        this.readPlaceTables(),
         this.pages("listing_places", "property_id,place_id,is_primary,relation", "property_id.asc,place_id.asc"),
       ]);
       if (!places.length) return null;
-      return { directory: new PlaceDirectory(places as unknown as PlaceRow[], aliases as unknown as PlaceAliasRow[]), tags: tagsByListing(tags as unknown as ListingPlaceRow[]) };
+      return { directory: new PlaceDirectory(places, aliases), tags: tagsByListing(tags as unknown as ListingPlaceRow[]) };
     } catch {
       return null;
     }

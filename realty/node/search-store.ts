@@ -13,6 +13,29 @@ import { closestPlace, placeCandidates, placeSnippets, type PlaceCandidate, type
 import type { FlagInput, FlaggedMatch } from "../flow/flag-match.ts";
 import { looksLikeEmptyListingAsk, reparsePost, type KindOverride, type PostRecord } from "../flow/periskope.ts";
 import { findSizesDetailed } from "../flow/size.ts";
+import {
+  FEATURE_CODES,
+  FEATURE_TEXT,
+  FURNISHED_CODES,
+  LOT_UNIT_SQFT,
+  STYLE_RULES,
+  STYLES,
+  USAGE_RULES,
+  USAGES,
+  ftsPhrases,
+  furnishedCodeOf,
+  parseFeature,
+  parseFurnishedCode,
+  parseLotUnit,
+  parseStyle,
+  parseUsage,
+  type ClassRule,
+  type FeatureCode,
+  type FurnishedCode,
+  type LotUnit,
+  type StyleKey,
+  type UsageKey,
+} from "../flow/search-filters.ts";
 import { dateAst } from "./group-posts.ts";
 import { resolveAreaKnowledge } from "./area-knowledge-store.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
@@ -168,6 +191,23 @@ export type SearchInput = {
   offset?: number;
   /** Leave out ignored and parked rows (the agent search). Off by default: the owner's tabs show them. */
   excludeStatus?: boolean;
+  /**
+   * The place filter (realty/flow/search-places.ts): the stored area, development and match-area values that match the asked place.
+   * When set, the area clause is exactly these values (an empty list matches nothing). Set by readAreaFilter, never by a request.
+   */
+  areaValues?: string[];
+  /** The CRM's filters for the WhatsApp search (flow/search-filters.ts). Text matches run on the post; furnished is read from its wording. */
+  style?: StyleKey;
+  usage?: UsageKey;
+  features?: FeatureCode[];
+  furnishedStatus?: FurnishedCode;
+  /** Floor area, sq ft: the post states at least (min) or at most (max) this much. Rows with no floor area stated are left out. */
+  minSquareFeet?: number;
+  maxSquareFeet?: number;
+  /** Lot size in lotSizeUnit (required with either bound). Compared in sq ft; rows with no lot stated are left out. */
+  minLotSize?: number;
+  maxLotSize?: number;
+  lotSizeUnit?: LotUnit;
 };
 
 export type SearchResult = { kind: Tab; total: number; limit: number; offset: number; rows: SearchRow[] };
@@ -1224,6 +1264,15 @@ export class SearchStore {
       }));
   }
 
+  /** The distinct area, development and match-area texts of one tab (read only): the values a place filter is matched through. */
+  areaValues(tab: Tab): string[] {
+    const t = TABLE[tab];
+    return this.db
+      .prepare(`SELECT DISTINCT v FROM (SELECT area AS v FROM ${t} UNION ALL SELECT development FROM ${t} UNION ALL SELECT match_area FROM ${t}) WHERE v IS NOT NULL AND TRIM(v) <> ''`)
+      .all()
+      .map((r) => String(r.v));
+  }
+
   /** Search one tab. Times in the filters are AST dates (YYYY-MM-DD, inclusive). Area and development match either column. */
   search(input: SearchInput = {}): SearchResult {
     const kind: Tab = input.kind ?? "supply";
@@ -1233,9 +1282,16 @@ export class SearchStore {
       where.push(sql);
       args.push(...xs);
     };
+    const addRule = (rule: ClassRule) => {
+      const c = classClause(rule, kind);
+      add(c.sql, ...c.args);
+    };
     const q = ftsQuery(input.q);
     if (q) add(`id IN (SELECT record_id FROM search_text WHERE search_text MATCH ? AND tab = ?)`, q, kind);
-    if (hasText(input.area)) add(`(area LIKE ? ESCAPE '\\' OR development LIKE ? ESCAPE '\\' OR match_area LIKE ? ESCAPE '\\')`, likeOf(input.area!), likeOf(input.area!), likeOf(input.area!));
+    if (input.areaValues) {
+      const place = placeAreaClause(input.areaValues);
+      add(place.sql, ...place.args);
+    } else if (hasText(input.area)) add(`(area LIKE ? ESCAPE '\\' OR development LIKE ? ESCAPE '\\' OR match_area LIKE ? ESCAPE '\\')`, likeOf(input.area!), likeOf(input.area!), likeOf(input.area!));
     if (hasText(input.development)) add(`(development LIKE ? ESCAPE '\\' OR area LIKE ? ESCAPE '\\')`, likeOf(input.development!), likeOf(input.development!));
     // Price filters are TT$: a US$ record is found by its TTD equivalent (fx.ts), and shows its own price.
     const ttdPrice = "(CASE WHEN UPPER(currency) = 'USD' THEN price * ? ELSE price END)";
@@ -1253,7 +1309,30 @@ export class SearchStore {
     if (hasText(input.group)) add(`id IN (SELECT record_id FROM record_groups WHERE tab = ? AND group_name LIKE ? ESCAPE '\\')`, kind, likeOf(input.group!.trim()));
     if (input.from) add("last_sent_at >= ?", astStart(input.from));
     if (input.to) add("first_sent_at < ?", new Date(Date.parse(astStart(input.to)) + DAY_MS).toISOString());
+    if (input.style) addRule(STYLE_RULES[input.style]);
+    if (input.usage) addRule(USAGE_RULES[input.usage]);
+    for (const f of input.features ?? []) add("id IN (SELECT record_id FROM search_text WHERE search_text MATCH ? AND tab = ?)", ftsPhrases(FEATURE_TEXT[f]), kind);
+    // Floor size: a row with no floor stated has NULL here, so it is left out when either bound is set.
+    if (input.minSquareFeet != null) add("COALESCE(floor_sqft_max, floor_sqft_min) >= ?", input.minSquareFeet);
+    if (input.maxSquareFeet != null) add("COALESCE(floor_sqft_min, floor_sqft_max) <= ?", input.maxSquareFeet);
+    if (input.minLotSize != null || input.maxLotSize != null) {
+      if (!input.lotSizeUnit) throw new SearchInputError("lotSizeUnit (acres or sq_ft) is needed with a lot size bound.");
+      const f = LOT_UNIT_SQFT[input.lotSizeUnit];
+      if (input.minLotSize != null) add("COALESCE(lot_sqft_max, lot_sqft_min) >= ?", Math.round(input.minLotSize * f));
+      if (input.maxLotSize != null) add("COALESCE(lot_sqft_min, lot_sqft_max) <= ?", Math.round(input.maxLotSize * f));
+    }
     if (input.excludeStatus) where.push(NOT_HIDDEN);
+    if (input.furnishedStatus) {
+      // Two phases: the rows the other filters leave are read here for their furnished wording (notes and text, as the Desk reads
+      // it), and the rows whose code is the asked one are then kept by id. Exact codes: FF does not match FFE.
+      const before = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const candidates = this.db.prepare(`SELECT id, notes, original_text FROM ${TABLE[kind]} ${before}`).all(...args);
+      const ids = candidates
+        .filter((r) => furnishedCodeOf(r.notes == null ? null : String(r.notes), r.original_text == null ? null : String(r.original_text)) === input.furnishedStatus)
+        .map((r) => String(r.id));
+      if (ids.length) add(`id IN (${ids.map(() => "?").join(", ")})`, ...ids);
+      else where.push("1 = 0");
+    }
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const table = TABLE[kind];
     const limit = input.limit ?? 100;
@@ -1270,10 +1349,14 @@ export class SearchStore {
    * The few columns a market snapshot needs, for the rows a snapshot counts: one side, not ignored or parked, with the same
    * from/to meaning as search(). No phone, name, text or group leaves the database through this.
    */
-  snapshotRows(input: { kind: Side; area?: string; listingType?: RecordListingType; from?: string; to?: string }): { area: string | null; type: string | null; listingType: string | null; currency: string | null; price: number | null }[] {
+  snapshotRows(input: { kind: Side; area?: string; areaValues?: string[]; listingType?: RecordListingType; from?: string; to?: string }): { area: string | null; type: string | null; listingType: string | null; currency: string | null; price: number | null }[] {
     const where: string[] = [NOT_HIDDEN];
     const args: (string | number)[] = [];
-    if (hasText(input.area)) {
+    if (input.areaValues) {
+      const place = placeAreaClause(input.areaValues);
+      where.push(place.sql);
+      args.push(...place.args);
+    } else if (hasText(input.area)) {
       where.push("area LIKE ? ESCAPE '\\'");
       args.push(likeOf(input.area!.trim()));
     }
@@ -1350,6 +1433,34 @@ function toSearchRow(r: Record<string, unknown>, tab: Tab): SearchRow {
 
 function likeOf(s: string): string {
   return `%${s.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+/**
+ * The area clause with a place filter: the stored values exactly (chosen in JS by realty/flow/search-places.ts), in the area,
+ * development or match-area column. No values (the place has no stored value in scope) matches nothing.
+ */
+function placeAreaClause(values: readonly string[]): { sql: string; args: string[] } {
+  if (!values.length) return { sql: "1 = 0", args: [] };
+  const cols = ["area", "development", "match_area"];
+  const marks = values.map(() => "?").join(", ");
+  return { sql: `(${cols.map((c) => `${c} IN (${marks})`).join(" OR ")})`, args: cols.flatMap(() => values) };
+}
+
+/** A CRM class rule as SQL: the Desk type words, or a commercial row (type or property class), and its FTS words when it has any. */
+function classClause(rule: ClassRule, tab: Tab): { sql: string; args: (string | number)[] } {
+  const ors: string[] = [];
+  const args: (string | number)[] = [];
+  if (rule.types.length) {
+    ors.push(`lower(type) IN (${rule.types.map(() => "?").join(", ")})`);
+    args.push(...rule.types);
+  }
+  if (rule.commercial) ors.push("lower(type) = 'commercial'", "lower(property_class) = 'commercial'");
+  const parts = [`(${ors.length ? ors.join(" OR ") : "1 = 0"})`];
+  if (rule.text?.length) {
+    parts.push("id IN (SELECT record_id FROM search_text WHERE search_text MATCH ? AND tab = ?)");
+    args.push(ftsPhrases(rule.text), tab);
+  }
+  return { sql: `(${parts.join(" AND ")})`, args };
 }
 
 /** Words only (letters and digits), each a prefix match, all required. Punctuation in the query is dropped. */
@@ -1443,13 +1554,20 @@ export function searchInputFrom(p: URLSearchParams | Record<string, string | str
     const v = get(k)?.trim();
     return v ? v : undefined;
   };
-  const number = (k: string, opts: { int?: boolean } = {}) => {
-    const raw = text(k);
+  const number = (k: string, opts: { int?: boolean; alt?: string } = {}) => {
+    const raw = text(k) ?? (opts.alt ? text(opts.alt) : undefined);
     if (raw === undefined) return undefined;
     const n = Number(raw.replace(/,/g, ""));
     if (!Number.isFinite(n) || (opts.int && !Number.isInteger(n))) throw new SearchInputError(`${k} must be a number.`);
     return n;
   };
+  /** Every value of a repeated key, each split on commas (features=pool,gym or features=pool&features=gym). */
+  const list = (k: string): string[] => {
+    const vals: string[] = p instanceof URLSearchParams ? p.getAll(k) : [p[k]].flat().filter((v): v is string => typeof v === "string");
+    return vals.flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean);
+  };
+  /** The first of a camelCase and a snake_case name that is set. */
+  const pick = (camel: string, snake: string) => text(camel) ?? text(snake);
   const day = (k: string) => {
     const v = text(k);
     if (v === undefined) return undefined;
@@ -1464,6 +1582,29 @@ export function searchInputFrom(p: URLSearchParams | Record<string, string | str
   const listingType = listingParsed ?? undefined;
   const limit = Math.min(Math.max(number("limit", { int: true }) ?? 100, 1), 500);
   const offset = Math.max(number("offset", { int: true }) ?? 0, 0);
+  const styleRaw = text("style");
+  const style = styleRaw === undefined ? undefined : parseStyle(styleRaw) ?? undefined;
+  if (styleRaw !== undefined && !style) throw new SearchInputError(`style must be one of: ${STYLES.join(", ")}.`);
+  const usageRaw = text("usage");
+  const usage = usageRaw === undefined ? undefined : parseUsage(usageRaw) ?? undefined;
+  if (usageRaw !== undefined && !usage) throw new SearchInputError(`usage must be one of: ${USAGES.join(", ")}.`);
+  const features: FeatureCode[] = [];
+  for (const raw of list("features")) {
+    const code = parseFeature(raw);
+    if (!code) throw new SearchInputError(`features: "${raw}" is not one of: ${FEATURE_CODES.join(", ")}.`);
+    if (!features.includes(code)) features.push(code);
+  }
+  const furnishedRaw = pick("furnishedStatus", "furnished_status");
+  const furnishedStatus = furnishedRaw === undefined ? undefined : parseFurnishedCode(furnishedRaw) ?? undefined;
+  if (furnishedRaw !== undefined && !furnishedStatus) throw new SearchInputError(`furnishedStatus must be one of: ${FURNISHED_CODES.join(", ")}.`);
+  const lotUnitRaw = pick("lotSizeUnit", "lot_size_unit");
+  const lotSizeUnit = lotUnitRaw === undefined ? undefined : parseLotUnit(lotUnitRaw) ?? undefined;
+  if (lotUnitRaw !== undefined && !lotSizeUnit) throw new SearchInputError("lotSizeUnit must be acres or sq_ft.");
+  const minLotSize = number("minLotSize", { alt: "min_lot_size" });
+  const maxLotSize = number("maxLotSize", { alt: "max_lot_size" });
+  if ((minLotSize !== undefined || maxLotSize !== undefined) && !lotSizeUnit) {
+    throw new SearchInputError("lotSizeUnit (acres or sq_ft) is needed with minLotSize or maxLotSize.");
+  }
   return {
     kind,
     q: text("q"),
@@ -1478,6 +1619,15 @@ export function searchInputFrom(p: URLSearchParams | Record<string, string | str
     group: text("group"),
     from: day("from"),
     to: day("to"),
+    style,
+    usage,
+    features: features.length ? features : undefined,
+    furnishedStatus,
+    minSquareFeet: number("minSquareFeet", { alt: "min_square_feet" }),
+    maxSquareFeet: number("maxSquareFeet", { alt: "max_square_feet" }),
+    minLotSize,
+    maxLotSize,
+    lotSizeUnit,
     limit,
     offset,
   };
