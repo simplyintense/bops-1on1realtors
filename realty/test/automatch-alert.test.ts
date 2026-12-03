@@ -600,6 +600,7 @@ test("sending stays off unless AUTOMATCH_ALERT_ENABLED is 1 or true; --send is p
     dryRun: false,
     confirm: null,
     aged: null,
+    soft: false,
   });
   assert.deepEqual(parseAlertArgs(["--send-baseline", "--dry-run"]), {
     send: false,
@@ -612,6 +613,7 @@ test("sending stays off unless AUTOMATCH_ALERT_ENABLED is 1 or true; --send is p
     dryRun: true,
     confirm: null,
     aged: null,
+    soft: false,
   });
   assert.equal(parseAlertArgs(["--send-baseline", "--confirm", BASELINE_CONFIRM]).confirm, BASELINE_CONFIRM);
   assert.equal(parseAlertArgs(["--test-send", "--aged"]).aged, 32);

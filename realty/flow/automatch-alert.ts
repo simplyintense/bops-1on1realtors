@@ -158,6 +158,8 @@ export type AutoMatchAlert = {
   score: number;
   /** Per-alert Reply-To (reply subdomain token) when email replies are on; otherwise omitted. */
   replyTo?: string;
+  /** True for the softer "potential match, budget not given" email. Absent for an ordinary strong alert. */
+  soft?: true;
 };
 
 export type AlertBuildOpts = {
@@ -179,6 +181,8 @@ export type AlertBuildOpts = {
   replyEnabled?: boolean;
   /** Per-alert Reply-To, when receiving is on. */
   replyTo?: string;
+  /** The softer "potential match, budget not given" email (automatch-soft-alert.ts): its own subject, opening and fit lines. */
+  soft?: boolean;
 };
 
 /** The From display name and whether the body is attributed to Miles. */
@@ -335,6 +339,8 @@ export type AlertArgs = {
   confirm: string | null;
   /** Set when --aged is present: a number of days, or 32 when the flag has no value. */
   aged: number | null;
+  /** Show the softer "budget not given" emails instead of the strong ones (read only; never sends). */
+  soft: boolean;
 };
 
 export function parseAlertArgs(argv: readonly string[]): AlertArgs {
@@ -356,6 +362,7 @@ export function parseAlertArgs(argv: readonly string[]): AlertArgs {
     dryRun: argv.includes("--dry-run"),
     confirm: value("confirm"),
     aged,
+    soft: argv.includes("--soft"),
   };
 }
 
@@ -402,7 +409,7 @@ export function alertPriceText(l: LeadInput["listing"], listingType: "sale" | "r
  * "1on1 Auto-Match Alert: townhouse · 3 bed · Maraval · TT$3.7M". Unknown parts are left out. A [TEST] prefix is optional.
  * When the detail parts would be empty, the short listing title is used so the subject is never a bare product name.
  */
-export function alertSubject(r: LeadInput, o: { test?: boolean; used?: Set<string>; aged?: boolean } = {}): string {
+export function alertSubject(r: LeadInput, o: { test?: boolean; used?: Set<string>; aged?: boolean; soft?: boolean } = {}): string {
   const type = (r.listing.type ?? r.ask.type ?? "").trim();
   const beds = r.listing.beds ?? r.ask.beds;
   const listingArea = r.listing.areaGuess ? "" : (r.listing.area ?? "").trim();
@@ -412,10 +419,11 @@ export function alertSubject(r: LeadInput, o: { test?: boolean; used?: Set<strin
   const price = alertPriceText(r.listing, r.ask.listingType);
   const parts = [o.aged ? "older lead" : "", type, beds != null ? `${beds} bed` : "", area, price ?? ""].filter((p) => p !== "");
   if (!parts.length) parts.push(shortListingTitle(r.listing));
-  let core = `${ALERT_NAME}: ${parts.join(" · ")}`;
+  const name = o.soft ? `${ALERT_NAME} (${SOFT_SUBJECT_TAG})` : ALERT_NAME;
+  let core = `${name}: ${parts.join(" · ")}`;
   const used = o.used;
   if (used) {
-    if (used.has(core)) core = `${ALERT_NAME}: ${[...parts, shortListingTitle(r.listing)].filter(Boolean).join(" · ")}`;
+    if (used.has(core)) core = `${name}: ${[...parts, shortListingTitle(r.listing)].filter(Boolean).join(" · ")}`;
     let unique = core;
     let n = 2;
     while (used.has(unique)) {
@@ -444,6 +452,24 @@ export function openingLine(postedIso: string): string {
   const time = timeAst12(postedIso);
   const when = day && time ? ` on ${day} at ${time}` : "";
   return `Based on a message received on WhatsApp${when}, we believe this property that you are holding is a strong match. Please see the message below.`;
+}
+
+/** The subject tag of the softer email. */
+export const SOFT_SUBJECT_TAG = "potential match, budget not given";
+
+/** The opening paragraph of the softer email: a possible match, and the price has not been compared. */
+export function softOpeningLine(postedIso: string): string {
+  const day = longDateAst(postedIso);
+  const time = timeAst12(postedIso);
+  const when = day && time ? ` on ${day} at ${time}` : "";
+  return `Based on a message received on WhatsApp${when}, this property that you are holding could be a match. The request doesn't give a budget, so the price hasn't been compared. Please see the message below.`;
+}
+
+/** The fit paragraph of the softer email: the reasons it could fit, then a plain line that the price is unchecked. Pure. */
+export function softFitText(r: LeadInput): string {
+  const clauses = fitClauses(r);
+  const head = clauses.length ? `This could be a fit: ${clauses.join("; ")}.` : "This could be a fit.";
+  return `${head} No budget was given, so check the price with them.`;
 }
 
 /** The sender's display name, or null when it is missing or has no letters (a phone number is not a name). */
@@ -542,14 +568,14 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
   const fromEmail = o.fromEmail ?? null;
   const { to, toName } = recipient(r, o.officeEmail ?? OFFICE_TO);
   const isOffice = sameAddress(to, o.officeEmail ?? OFFICE_TO) || sameAddress(to, OFFICE_TO);
-  const subject = alertSubject(r, { test: o.test, used: o.usedSubjects, aged });
+  const subject = alertSubject(r, { test: o.test, used: o.usedSubjects, aged, soft: o.soft });
   const listingTitle = shortListingTitle(r.listing);
   const cc = [...(o.cc ?? parseAddressList(ALERT_CC_DEFAULT))];
   const bcc = [...(o.bcc ?? parseAddressList(ALERT_BCC_DEFAULT))];
   const agedLine = (aged || o.oneShot) && ageDays != null ? agedLeadLine(ageDays, { oneShot: o.oneShot }) : null;
   const view: RenderView = {
     hello: helloOf(toName),
-    opening: openingLine(posted),
+    opening: o.soft ? softOpeningLine(posted) : openingLine(posted),
     agedLine,
     senderName: visibleName(r.ask.senderName),
     phoneText,
@@ -558,7 +584,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     originalText: (r.ask.originalText ?? "").trim(),
     listing: { title: listingTitle, price: listingPriceText(r.listing, r.ask.listingType) },
     usd: isUsd(r.ask.currency),
-    fit: matchFitText(r),
+    fit: o.soft ? softFitText(r) : matchFitText(r),
     caveat: extraNeedsCaveat(r.ask.originalText),
     publicUrl: publicListingUrl(r.listing.url),
     message,
@@ -588,6 +614,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     listingTitle,
     score: r.score,
     ...(o.replyTo ? { replyTo: o.replyTo } : {}),
+    ...(o.soft ? { soft: true as const } : {}),
   };
 }
 

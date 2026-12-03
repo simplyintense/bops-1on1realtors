@@ -192,6 +192,7 @@ const CORE = [
   "flow/size.ts", "flow/size-gate.ts", "flow/source.ts", "flow/taxonomy.ts", "flow/desk.ts", "flow/env.ts", "flow/demo-day.ts", "flow/periskope.ts", "flow/place-guess.ts", "flow/teach-questions.ts", "crm.ts",
   "flow/requests.ts", "flow/recommendations.ts", "flow/knowledge.ts", "flow/market-stats.ts", "flow/live-match.ts", "flow/observe.ts", "flow/area-knowledge.ts", "flow/crm-seam.ts", "flow/match-status.ts", "flow/automatch.ts", "flow/automatch-alert-reply.ts", "flow/demand-identity.ts", "flow/feedback-effects.ts", "flow/furnishing.ts", "flow/how-it-scores.ts", "flow/fx.ts", "flow/ask-match.ts", "flow/taught-areas.ts", "flow/automatch-leads.ts", "flow/automatch-scope.ts",
   "flow/listing-title.ts", "flow/admin-digest.ts", "flow/automatch-alert.ts", "flow/automatch-alert-review.ts", "flow/daily-summary.ts", "flow/ast-time.ts", "flow/listing-photos.ts", "flow/pagination.ts",
+  "flow/automatch-soft-alert.ts",
   "flow/learn-view.ts", "flow/flag-match.ts", "flow/holding-agent-alerts.ts", "flow/reason-review.ts", "flow/places.ts",
   "flow/previously-emailed.ts",
   // Imported (for values) by the core:

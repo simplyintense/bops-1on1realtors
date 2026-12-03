@@ -147,12 +147,12 @@ function leadAskOfRequest(rows: readonly LeadInput[], statuses: readonly StatusR
  * score 75 and above, with a request id, no outcome yet, not a suppressed similar later request, and not a 1on1
  * agent asking another 1on1 listing. Same-demand reposts on one listing fold to the best row. Best first.
  */
-export function digestRows(rows: readonly LeadInput[], statuses: readonly StatusRow[]): LeadInput[] {
+export function digestRows<T extends LeadInput>(rows: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): T[] {
   const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
   const askOfRequest = leadAskOfRequest(rows, statuses);
-  const bestExact = new Map<string, LeadInput>();
+  const bestExact = new Map<string, T>();
   for (const r of rows) {
-    if (bandOf(r.score) !== "strong" || !r.ask.postId) continue;
+    if (!include(r) || !r.ask.postId) continue;
     if (r.ourAgent) continue;
     const key = `${r.ask.postId}|${r.listingKey}`;
     if (actioned.has(key)) continue;
@@ -161,7 +161,7 @@ export function digestRows(rows: readonly LeadInput[], statuses: readonly Status
     if (!prev || r.score > prev.score) bestExact.set(key, r);
   }
   const candidates = [...bestExact.values()].sort((a, b) => b.score - a.score || Date.parse(postedOf(b)) - Date.parse(postedOf(a)));
-  const kept: LeadInput[] = [];
+  const kept: T[] = [];
   for (const r of candidates) {
     const ident = identityOfLead(r);
     const hit = kept.find((k) => k.listingKey === r.listingKey && sameDemandIdentity(identityOfLead(k), ident));
@@ -170,13 +170,16 @@ export function digestRows(rows: readonly LeadInput[], statuses: readonly Status
   return kept;
 }
 
+/** A strong row (75 and above): what the digest and the strong alerts read. */
+const isStrongRow = (r: LeadInput): boolean => bandOf(r.score) === "strong";
+
 /** Request/listing keys that folded under a kept digest row, so they can be recorded as suppressed rather than emailed later. */
-export function foldedAlertSiblings(rows: readonly LeadInput[], kept: readonly LeadInput[], statuses: readonly StatusRow[]): { requestId: string; listingKey: string }[] {
+export function foldedAlertSiblings<T extends LeadInput>(rows: readonly T[], kept: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): { requestId: string; listingKey: string }[] {
   const keepKeys = new Set(kept.map((r) => `${r.ask.postId}|${r.listingKey}`));
   const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
   const out: { requestId: string; listingKey: string }[] = [];
   for (const r of rows) {
-    if (bandOf(r.score) !== "strong" || !r.ask.postId) continue;
+    if (!include(r) || !r.ask.postId) continue;
     const key = `${r.ask.postId}|${r.listingKey}`;
     if (keepKeys.has(key) || actioned.has(key)) continue;
     const ident = identityOfLead(r);

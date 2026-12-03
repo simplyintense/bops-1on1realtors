@@ -46,6 +46,8 @@ export type AutomatchRow = {
   reason: string;
   /** The WhatsApp sender is a 1on1 agent: tagged on the page, not emailed as an alert. */
   ourAgent?: boolean;
+  /** How the matcher placed the listing against the asked area: the same place, or a nearby one. Read by the softer "budget not given" email. */
+  areaRelation?: "same" | "nearby";
   /** The square footage gate holds this row for the agent to confirm (or verify) before it is sent. Never emailed. */
   sizeHold?: SizeHold;
   ask: AutomatchAskRow;
@@ -225,6 +227,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
     band: bandOf(p.score) ?? "fair",
     reason: p.reason,
     ourAgent,
+    ...(p.areaRelation === "same" || p.areaRelation === "nearby" ? { areaRelation: p.areaRelation } : {}),
     ask: {
       ...p.ask,
       senderName: d?.senderName ?? null,
