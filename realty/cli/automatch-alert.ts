@@ -15,6 +15,8 @@ import { searchRoot } from "./search-args.ts";
  *   npm run realty:automatch-alert -- --out PATH           writes the first HTML preview to PATH
  *   npm run realty:automatch-alert -- --test               prefixes subjects with [TEST]
  *   npm run realty:automatch-alert -- --counts             dry-run counts and recipient headers (To/Cc/Bcc); nothing is sent
+ *   npm run realty:automatch-alert -- --soft --counts      the softer "budget not given" emails: counts and headers; nothing is sent
+ *   npm run realty:automatch-alert -- --soft               prints the softer previews to stdout (read only, nothing is recorded or sent)
  *   npm run realty:automatch-alert -- --test-send          sends ONE fake [TEST] alert to miles@simplyintense.com only
  *   npm run realty:automatch-alert -- --test-send --aged   same, with a 32-day-old sample so the aged-lead line is visible
  *   npm run realty:automatch-alert -- --send-baseline --dry-run
@@ -91,6 +93,23 @@ async function main(): Promise<void> {
   }
   const root = searchRoot();
   const loaded = await loadAutoMatchAlerts({ root, test: args.test });
+  if (args.soft) {
+    const s = loaded.soft;
+    console.error(
+      `Softer "budget not given" emails: ${s.alerts.length} candidate${s.alerts.length === 1 ? "" : "s"}. ` +
+        `Would send ${s.plan.send.length}, preview ${s.plan.preview.length}, skip ${s.plan.skip.length}, already emailed as strong ${s.plan.alreadyStrong.length}. ` +
+        `Live: ${s.live}. Preview: ${s.preview}. Nothing is sent or recorded from this command.`,
+    );
+    const sample = s.alerts[0];
+    if (args.counts) {
+      console.error(sample ? alertEnvelopeLines(sample) : "No softer emails to show recipient headers for.");
+      return;
+    }
+    process.stdout.write(
+      s.alerts.map((a) => `To: ${a.to}\nCc: ${a.cc.join(", ")}\nSubject: ${a.subject}\n\n${a.text}`).join("\n-----\n") || "No softer emails to preview.\n",
+    );
+    return;
+  }
   if (!args.counts) await syncAutoMatchAlerts({ root });
   const n = loaded.alerts.length;
   const summary =

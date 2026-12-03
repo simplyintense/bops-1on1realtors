@@ -9,6 +9,7 @@ import { applyRecordOverride, type GroupConsent, type Kind, type KindOverride, t
 import { applyStatus, type StatusChange, type StatusRow } from "../flow/match-status.ts";
 import type { MatchSeenRow } from "../flow/automatch-leads.ts";
 import type { AlertSentRow } from "../flow/automatch-alert.ts";
+import type { SoftSentRow } from "../flow/automatch-soft-alert.ts";
 import type { DailySummarySentRow } from "../flow/daily-summary.ts";
 import type { MatchItem } from "../flow/recommendations.ts";
 import { appendJsonl } from "./jsonl.ts";
@@ -73,6 +74,7 @@ const FILES = {
   matchStatus: "match-status.jsonl",
   matchSeen: "match-seen.jsonl",
   automatchAlertSent: "automatch-alert-sent.jsonl",
+  automatchSoftAlertSent: "automatch-soft-alert-sent.jsonl",
   dailySummarySent: "daily-summary-sent.jsonl",
   posts: "posts.jsonl",
   supply: "supply.jsonl",
@@ -452,6 +454,7 @@ export class PeriskopeStore {
     this.removeWhere<StatusRow>("matchStatus", (r) => !ids.has(r.requestId));
     this.removeWhere<MatchSeenRow>("matchSeen", (r) => !ids.has(r.requestId));
     this.removeWhere<AlertSentRow>("automatchAlertSent", (r) => !ids.has(r.requestId));
+    this.removeWhere<SoftSentRow>("automatchSoftAlertSent", (r) => !ids.has(r.requestId));
   }
 
   /* ---- first seen per pair (Automatch: when Bops first saw a pair, for the stale rule); Bops's own record ---- */
@@ -507,6 +510,40 @@ export class PeriskopeStore {
       return;
     }
     this.add("automatchAlertSent", next);
+  }
+
+  /* ---- The softer "budget not given" email (automatch-soft-alert.ts): its own record, apart from the strong alerts' ---- */
+
+  softAlertSentRows(): SoftSentRow[] {
+    return this.rows<SoftSentRow>("automatchSoftAlertSent");
+  }
+
+  /** Records keys not yet stored (the first kind stands). Returns how many were added. */
+  recordSoftAlertSent(rows: readonly SoftSentRow[]): number {
+    const known = new Set(this.softAlertSentRows().map((r) => `${r.requestId}|${r.listingKey}`));
+    let added = 0;
+    for (const r of rows) {
+      const key = `${r.requestId}|${r.listingKey}`;
+      if (known.has(key)) continue;
+      known.add(key);
+      this.add("automatchSoftAlertSent", r);
+      added += 1;
+    }
+    return added;
+  }
+
+  /** After a successful send, or a successful preview, mark the key. A "sent" record is never downgraded; a "preview" is replaced by "sent". */
+  markSoftAlert(row: SoftSentRow): void {
+    const key = `${row.requestId}|${row.listingKey}`;
+    const all = this.softAlertSentRows();
+    const i = all.findIndex((r) => `${r.requestId}|${r.listingKey}` === key);
+    if (i < 0) {
+      this.add("automatchSoftAlertSent", row);
+      return;
+    }
+    if (all[i].kind === "sent" || (all[i].kind === row.kind) || row.kind === "preview") return;
+    all[i] = row;
+    this.replace("automatchSoftAlertSent", all);
   }
 
   /* ---- Daily Auto-Match summary (one morning email per AST day) ---- */

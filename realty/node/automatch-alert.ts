@@ -35,6 +35,16 @@ import { hasResendKey, resendApiKey, resendInputOf, sendResendEmail, type SendFe
 import { replyToForAlert } from "./automatch-alert-reply.ts";
 import { digestRows, foldedAlertSiblings } from "../flow/admin-digest.ts";
 import { bandOf } from "../flow/automatch.ts";
+import {
+  buildSoftAutoMatchAlerts,
+  planSoftDispatch,
+  softAlertEnabled,
+  softAlertPreview,
+  softIdempotencyKey,
+  softPreviewOf,
+  type SoftPlan,
+  type SoftSentRow,
+} from "../flow/automatch-soft-alert.ts";
 
 /**
  * Auto-Match Alert loader and live dispatcher (realty/flow/automatch-alert.ts builds each email;
@@ -56,6 +66,19 @@ export type AlertLoad = {
   sending: boolean;
   hasTransport: boolean;
   message: string;
+  /** The softer "budget not given" emails (automatch-soft-alert.ts). Both switches off by default. */
+  soft: SoftLoad;
+};
+
+export type SoftLoad = {
+  alerts: AutoMatchAlert[];
+  plan: SoftPlan;
+  /** Same-demand reposts folded under a kept softer email: recorded, never emailed. */
+  siblings: SoftSentRow[];
+  /** Live sending is on (AUTOMATCH_SOFT_ALERT_ENABLED and AUTOMATCH_ALERT_ENABLED, and no preview). */
+  live: boolean;
+  /** Preview mode: capped, to the preview address only. */
+  preview: boolean;
 };
 
 function asInput(row: AutomatchRow, agents: readonly SeamAgent[]): AlertInput {
@@ -89,6 +112,11 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
     r.ourAgent && bandOf(r.score) === "strong" && r.ask.postId ? [{ requestId: r.ask.postId, listingKey: r.listingKey }] : [],
   );
   const recordSuppressed: AlertSentRow[] = [...siblings, ...ourAgent].map((r) => ({ ...r, at: now.toISOString(), kind: "suppressed" as const }));
+  const preview = softAlertPreview(env);
+  const live = softAlertEnabled(env) && enabled && !preview;
+  const built = buildSoftAutoMatchAlerts(inputs, opts);
+  const softSent = store.softAlertSentRows();
+  const softPlan = planSoftDispatch(built.alerts, softSent, sent, { live, preview });
   return {
     alerts,
     plan,
@@ -99,10 +127,18 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
     sending: enabled && hasTransport,
     hasTransport,
     message: state.message,
+    soft: {
+      alerts: built.alerts,
+      plan: softPlan,
+      siblings: built.siblings.map((r) => ({ ...r, at: now.toISOString(), kind: "suppressed" as const })),
+      live,
+      preview,
+    },
   };
 }
 
-export type SyncAlertsResult = { suppressed: number; wouldSend: number; skipped: number; sent: number; failed: number; enabled: boolean };
+export type SoftSyncResult = { candidates: number; wouldSend: number; sent: number; failed: number; previewed: number; live: boolean; preview: boolean };
+export type SyncAlertsResult = { suppressed: number; wouldSend: number; skipped: number; sent: number; failed: number; enabled: boolean; soft: SoftSyncResult };
 
 /**
  * Record suppressions when sending is off (or on a first enabled tick with an empty store). When the flag is on and a
@@ -128,14 +164,51 @@ export async function syncAutoMatchAlerts(o: AutomatchOpts & { fetch?: SendFetch
     sent = r.sent;
     failed = r.failed;
   }
-  return { suppressed: added, wouldSend: loaded.plan.send.length, skipped: loaded.plan.skip.length, sent, failed, enabled: loaded.enabled };
+  const soft = await syncSoftAlerts(loaded.soft, { env, now, store, fetch: o.fetch });
+  return { suppressed: added, wouldSend: loaded.plan.send.length, skipped: loaded.plan.skip.length, sent, failed, enabled: loaded.enabled, soft };
+}
+
+/**
+ * The softer emails. With neither switch on, nothing is sent and nothing is written (a pair that is a candidate later is still
+ * emailed then). Live: send each pair with no softer record to its holding agent and record it as sent after a successful send, and
+ * record folded reposts as suppressed. Preview: send at most SOFT_PREVIEW_MAX to the preview address only (no agent, no CC, no
+ * BCC) and record each as a preview, which never counts as sent. A failed send writes nothing and is tried on the next run.
+ */
+export async function syncSoftAlerts(
+  soft: SoftLoad,
+  o: { env: Env; now: Date; store: PeriskopeStore; fetch?: SendFetch; gapMs?: number; sleep?: (ms: number) => Promise<void> },
+): Promise<SoftSyncResult> {
+  const counts: SoftSyncResult = { candidates: soft.alerts.length, wouldSend: soft.preview ? soft.plan.preview.length : soft.plan.send.length, sent: 0, failed: 0, previewed: 0, live: soft.live, preview: soft.preview };
+  if (!soft.live && !soft.preview) return counts;
+  if (soft.preview) {
+    if (!hasResendKey(o.env) || !soft.plan.preview.length) return counts;
+    const r = await deliverAlerts(soft.plan.preview.map((a) => softPreviewOf(a, TEST_ALERT_TO)), {
+      ...o,
+      idempotencyKey: (a) => softIdempotencyKey(a.requestId, a.listingKey) + ":preview",
+      mark: (a, at) => o.store.markSoftAlert({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "preview" }),
+    });
+    counts.previewed = r.sent;
+    counts.failed = r.failed;
+    return counts;
+  }
+  o.store.recordSoftAlertSent(soft.siblings);
+  if (soft.plan.send.length && hasResendKey(o.env)) {
+    const r = await deliverAlerts(soft.plan.send, {
+      ...o,
+      idempotencyKey: (a) => softIdempotencyKey(a.requestId, a.listingKey),
+      mark: (a, at) => o.store.markSoftAlert({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "sent" }),
+    });
+    counts.sent = r.sent;
+    counts.failed = r.failed;
+  }
+  return counts;
 }
 
 /** A safe wrapper for the poller and the intake: never throws, no PII in the log, never prints secrets. */
 export async function syncAutoMatchAlertsSafely(o: AutomatchOpts = {}): Promise<void> {
   try {
     const r = await syncAutoMatchAlerts(o);
-    console.log(JSON.stringify({ automatchAlert: "ok", suppressed: r.suppressed, wouldSend: r.wouldSend, skipped: r.skipped, sent: r.sent, failed: r.failed, enabled: r.enabled }));
+    console.log(JSON.stringify({ automatchAlert: "ok", suppressed: r.suppressed, wouldSend: r.wouldSend, skipped: r.skipped, sent: r.sent, failed: r.failed, enabled: r.enabled, soft: r.soft }));
   } catch (e) {
     console.error(JSON.stringify({ automatchAlert: "error", error: (e as Error).message ?? String(e) }));
   }
@@ -250,6 +323,9 @@ export async function deliverAlerts(
     fetch?: SendFetch;
     gapMs?: number;
     sleep?: (ms: number) => Promise<void>;
+    /** The softer emails use their own Idempotency-Key and their own record. Default: the strong alert's. */
+    idempotencyKey?: (a: AutoMatchAlert) => string;
+    mark?: (a: AutoMatchAlert, at: string) => void;
   },
 ): Promise<{ sent: number; failed: number; results: DeliveredAlert[] }> {
   const apiKey = resendApiKey(o.env);
@@ -276,7 +352,7 @@ export async function deliverAlerts(
     let result: Awaited<ReturnType<typeof sendResendEmail>> | undefined;
     for (let attempt = 0; attempt <= ALERT_SEND_RETRIES; attempt++) {
       result = await sendResendEmail(
-        resendInputOf(a, { from, replyTo: a.replyTo ?? defaultReplyTo, idempotencyKey: alertIdempotencyKey(a.requestId, a.listingKey) }),
+        resendInputOf(a, { from, replyTo: a.replyTo ?? defaultReplyTo, idempotencyKey: o.idempotencyKey ? o.idempotencyKey(a) : alertIdempotencyKey(a.requestId, a.listingKey) }),
         { apiKey, fetch: fetchImpl },
       );
       lastSentAt = Date.now();
@@ -286,7 +362,8 @@ export async function deliverAlerts(
       await sleep(backoff);
     }
     if (result?.ok) {
-      o.store.markAutomatchAlertSent({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "sent" });
+      if (o.mark) o.mark(a, at);
+      else o.store.markAutomatchAlertSent({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "sent" });
       sent += 1;
       results.push({ agent: a.toName, listingTitle: a.listingTitle, ageDays: a.ageDays, requestId: a.requestId, listingKey: a.listingKey, ok: true, id: result.id });
     } else {
