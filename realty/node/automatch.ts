@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
-import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
+import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, isOwnListingAdvert, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
 import { applySizeGate, type SizeHold } from "../flow/size-gate.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
@@ -186,8 +186,8 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const learned = learnFromFeedback(scored, statuses, postIdOf);
   // The furnishing and kind penalties hold after feedback that rescored a pair from its parts.
   const further = reapplyPenalties(applyFurtherFeedback(learned, statuses, postIdOf));
-  // A listing's holding agent asking for their own listing is not a buyer: left out before the folding and the bands.
-  const others = further.filter((p) => !isListingHolderAsk(p.ask.sender, p.listing.agentId, agents));
+  // A listing's holding agent asking for their own listing is not a buyer, and a listing's own advert is not a request for it: both left out before the folding and the bands.
+  const others = further.filter((p) => !isListingHolderAsk(p.ask.sender, p.listing.agentId, agents) && !isOwnListingAdvert(p.ask, p.listing));
   // A marked copy (a status on this ask's request and listing) stands for its repost group.
   const marks = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
   const hasMark = (askId: string, listing: Listing) => {

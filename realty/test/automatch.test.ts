@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MemoryAreaResolver, type AreaResolver } from "../flow/areas.ts";
-import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, kindMismatchPenalty, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
+import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, isOwnListingAdvert, kindMismatchPenalty, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
 import { findInterest } from "../extract.ts";
 import { CRM_NOT_CONNECTED_TEXT, CRM_UNREACHABLE_TEXT, liveCrmSeam, NOT_CONNECTED, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { categoryOfListing, fitsOurListing, matchOurListings, type LiveRequest } from "../flow/live-match.ts";
@@ -248,6 +248,15 @@ const ADVERTS = [
   "Older home for sale in Petit Valley. Needs upgrades.  $2.3M Ono.",
   // A long advert that says "seeking" well past the start (its pitch to buyers), not up front as a request does.
   "Camelot Unit 23 Limited\nCamelot Townhouses, North Valsayn\nPrice: $2.95M\n\nLocated within a secure, gated compound in the desirable North Valsayn area, this well-appointed townhouse offers comfort, functionality, and thoughtful upgrades throughout.\n\nProperty Highlights:\n* 3 spacious bedrooms\n\nA great opportunity for homeowners or investors seeking a centrally located property.",
+  // Adverts that read as asks today: the headline is the advert, and the body's "seeking", "looking for" and "requires" are its pitch.
+  "🏢 CORPORATE HOUSING OPPORTUNITY | OCEAN PARK, CARENAGE 🌊\n\nPREMIUM ACCOMMODATION FOR CORPORATE CLIENTS, EXPATRIATES & EXECUTIVE TEAMS\n\nAn exceptional opportunity for companies seeking quality, fully furnished accommodation for expatriate personnel, senior executives and corporate teams.\n\nThis offering comprises THREE FULLY SELF-CONTAINED APARTMENTS",
+  "SOFT COMMERCIAL / PROFESSIONAL / OFFICE SPACE FOR RENT\n\n📍 Early, Saddle Road, Maraval\n\nLooking for a well-located space for your business or professional practice? This 640 sq. ft. space is an excellent opportunity for businesses seeking a convenient and professional setting in Maraval.\n\n✨ Property Highlights:\n📐 640 sq. ft.\n📍 Early, Saddle Road, Maraval\n💰 $7,500 per month",
+  "*BAYSIDE TOWERS – Commercial rental.*\nSecure ground floor location of Bayside Towers! \n923 sq. ft. of floor space. \nOpportunity for entrepreneurs. looking to establish their business.\n*$9,000 per month.*",
+  "*Dow Village, Couva | Income-Generating Fixer-Upper For Sale: TTD$5.9M*\nMulti-unit property on ~9,100 sq. ft. with main house, townhouses, and apartments—strong income potential and excellent main road visibility.\nRequires renovation but offers significant upside for investors seeking a value-add opportunity.",
+  "✨ YOUR HOME AWAY FROM HOME – FLEXIBLE RENTAL ACCOMMODATION\n\n📍 Woodford Street, Port of Spain\n\nLife may be in transition, but your comfort doesn't have to be.\n\nAre you renovating your home, searching for your dream property or simply in need of somewhere comfortable to stay during a transitional period?",
+  "Santa Cruz 2 bedroom 2 bathroom Apartments for Rent\n\nLooking for a beautiful, comfortable and modern place to call home? We have 2 brand-new apartments available for rent!\n\n✨ Apartment Features:\nSpacious private patio",
+  // A rhetorical question in the body of an advert: the headline has no advert wording, the body's "for sale" does.
+  "Spacious 3 bed townhouse in Maraval\nLooking for a new home? It is for sale at TT$3M.",
 ];
 const REQUESTS = [
   "Good Morning \nAny 2 bedroom Bayside Towers for sale.?",
@@ -261,6 +270,12 @@ const REQUESTS = [
   "Hi All\nAny La Fontaine units for rent up to $20,000.",
   "Any *commercial* land for sale in and around Aranguez and El Socorro?\n *Minimum* 15,000 sft\nBudget (market price)",
   "🏡 *URGENT RENTAL REQUIREMENT – WEST TRINIDAD*\n\nPROPERTY REQUIREMENTS:\n\n📍 *Location: West Trinidad ONLY*\n\n🛏️ 3 Bedrooms\n\n🛋️ Semi-furnished",
+  "🏡 SALE SEARCH | VICTORIA KEYES\n\nLooking to purchase a 2- or 3-bedroom apartment.\n\n💰 Budget -TT$1.9 million\n\n📩 Kindly send any available options with photos and the asking price.",
+  "Good Morning \nAny 2 bedroom Bayside Towers for sale.?",
+  "Anyone has this building on the Diego Martin main road for sale?",
+  "Looking for office space for rent in Maraval, 600-800 sq ft, budget 8k",
+  "Client looking for a 3 bed house for rent in Westmoorings, pool preferred",
+  "RENTAL SEARCH: 2 bed apartment, Woodbrook, TT$8k",
 ];
 
 test("an advert is detected: each real advert reads as an advert", () => {
@@ -277,6 +292,29 @@ test("askOf: an advert demand row is not an ask; a request row with the same pla
   const row = { id: "adv", area: "Petit Valley", development: null, beds: null, price: 2_300_000, currency: "TTD", type: "house", listingType: "sale", lastSentAt: ago(1) };
   assert.equal(askOf({ ...row, originalText: ADVERTS[6] }), null);
   assert.ok(askOf({ ...row, originalText: REQUESTS[5] }));
+});
+
+test("a rhetorical question is not asking wording: an advert's 'Looking for a new home?' is pitch, a request's own question is not", () => {
+  assert.equal(looksLikeAdvert("Hi all\nLooking for a 2 bed for sale in Maraval? Budget TT$2M."), false, "the message's first question is the request");
+  assert.equal(looksLikeAdvert("Looking for a 2 bed for sale in Maraval? Budget TT$2M, ready to view."), false, "the first sentence is never read as rhetorical");
+});
+
+// The listing the advert "Early, Saddle Road, Maraval" is for, as the CRM has it (price and floor as the advert states them).
+const EARLY_LISTING = (over: Partial<Listing> = {}): Listing => LISTING({ id: "early", title: "Early Maraval - Office/ Studio Space For Rent", listingType: "rent", area: "Maraval", price: 7500, currency: "TTD", squareFeet: 640, ...over });
+const EARLY_ADVERT = "SOFT COMMERCIAL / PROFESSIONAL / OFFICE SPACE FOR RENT\n\n📍 Early, Saddle Road, Maraval\n\nLooking for a well-located space for your business or professional practice? This 640 sq. ft. space is an excellent opportunity for businesses seeking a convenient and professional setting in Maraval.\n\n✨ Property Highlights:\n📐 640 sq. ft.\n📍 Early, Saddle Road, Maraval\n💰 $7,500 per month";
+
+test("isOwnListingAdvert: the advert for a listing, stored as an ask, is that listing's own advert; a genuine request is not", () => {
+  const own = ASK({ id: "own", text: EARLY_ADVERT, area: "Maraval", beds: null, budget: 7500, currency: "TTD", listingType: "rent", type: "office" });
+  assert.equal(isOwnListingAdvert(own, EARLY_LISTING()), true, "same budget, and the text names Early and Maraval");
+  assert.equal(isOwnListingAdvert({ ...own, floor: { min: 640, max: null } }, EARLY_LISTING({ title: "Maraval office", address: null })), true, "same budget and the stated floor is the listing's 640 sq ft");
+  assert.equal(isOwnListingAdvert({ ...own, text: "Woodbrook office for rent, 7500" }, EARLY_LISTING()), false, "the same budget but neither the floor nor the place is named");
+
+  const request = ASK({ id: "req", text: "Looking for office space for rent in Maraval, 600-800 sq ft, budget 7500 TTD", area: "Maraval", beds: null, budget: 7500, currency: "TTD", listingType: "rent", type: "office", floor: { min: 600, max: 800 } });
+  assert.equal(isOwnListingAdvert(request, EARLY_LISTING()), false, "a genuine request with the same budget is not the listing's own advert");
+
+  assert.equal(isOwnListingAdvert({ ...own, budget: 8000 }, EARLY_LISTING()), false, "another budget is another listing");
+  assert.equal(isOwnListingAdvert({ ...own, currency: "USD" }, EARLY_LISTING()), false, "the same figure in another currency is not the same price");
+  assert.equal(isOwnListingAdvert({ ...own, text: "Looking for a Maraval office, budget 7500" }, EARLY_LISTING()), false, "no advert wording at all: a request");
 });
 
 test("findInterest: stand alone, standalone, single family and detached are houses; flat style and bungalow style are not apartments", () => {

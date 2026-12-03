@@ -13,7 +13,7 @@ import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
 import type { FeatureCode } from "./search-filters.ts";
 import { askedSizeLabel, sizeLabel, type Size } from "./size.ts";
-import type { SizeHold } from "./size-gate.ts";
+import { listingFloorSqft, type SizeHold } from "./size-gate.ts";
 
 /**
  * 1on1 CRM Automatch: WhatsApp demand (people looking, from the search store) against our active CRM listings, each pair
@@ -632,9 +632,13 @@ const ADVERT_WORDS = new RegExp(
     String.raw`\bluxury\b`,
     String.raw`\bresidences?\b`,
     String.raw`\bexclusive\b`,
+    String.raw`\bopportunit(?:y|ies)\b`,
+    String.raw`\bhome\s+away\s+from\s+home\b`,
+    String.raw`\bcommercial\s+(?:rental|lease)\b`,
     String.raw`\bjust\s+listed\b`,
     String.raw`\bnew\s+listing\b`,
     String.raw`\b(?:available\s+now|now\s+available|units?\s+available)\b`,
+    String.raw`\bwe\s+have\b[^.\n!?]{0,60}?\bavailable\b`,
     String.raw`\bsq\.?\s*f(?:t|eet)\b`,
     String.raw`\b(?:freehold|leasehold)\b`,
     String.raw`\bo\.?n\.?o\b`,
@@ -646,8 +650,11 @@ const ADVERT_WORDS = new RegExp(
   "iu",
 );
 
-/** An advert's pitch ("an excellent opportunity for an investor looking to acquire …"): its "looking to" is not a request. */
-const ADVERT_PITCH = /\b(?:opportunity|ideal|perfect|great|suit(?:s|ed)?)\b[^.\n]{0,80}?\b(?:investors?|buyers?|families|owners?)\b[^.\n]*/gi;
+/** An advert's pitch ("an excellent opportunity for an investor looking to acquire …", "an opportunity for companies seeking …"): its "looking to" is not a request. */
+const ADVERT_PITCH = /\b(?:opportunity|ideal|perfect|great|suit(?:s|ed)?)\b[^.\n]{0,80}?\b(?:investors?|buyers?|families|owners?|companies|businesses|entrepreneurs|executives|teams)\b[^.\n]*/gi;
+
+/** A question an advert asks its reader ("Looking for a new home?", "Are you renovating…?"): a pitch, not asking wording. Not a message's first sentence, which is the request itself. */
+const RHETORICAL_QUESTION = /(?<=[\n.!]\s*)(?:looking\s+for|are\s+you|do\s+you)\b[^.!?\n]*\?/gi;
 
 /** Asking wording is looked for in this many leading characters (a request says what it wants up front). */
 const ASKING_WINDOW = 250;
@@ -656,15 +663,52 @@ const ASKING_WINDOW = 250;
 const SHORT_QUESTION = 300;
 
 /**
- * True when a WhatsApp message reads as a listing advert rather than a request: it has advert wording and no asking wording
- * (ASKING_WORDS), and it is not a short question. Pure. Used to leave adverts out of Automatch (askOf).
+ * True when a WhatsApp message reads as a listing advert rather than a request. Pure. Used to leave adverts out of Automatch (askOf).
+ * The headline (the first non-empty line) decides when it has advert wording and no asking wording. Otherwise the advert wording
+ * must be there and no asking wording near the start, once the pitch and the rhetorical questions are read out, and it is not a
+ * short question.
  */
 export function looksLikeAdvert(text: string | null | undefined): boolean {
   const t = (text ?? "").trim();
+  if (!t || (t.endsWith("?") && t.length <= SHORT_QUESTION)) return false;
+  const headline = t.split("\n").find((line) => line.trim())?.trim() ?? "";
+  if (ADVERT_WORDS.test(headline) && !ASKING_WORDS.test(headline)) return true;
   // Asking wording counts near the start only: adverts often say "ideal for buyers seeking …" further down.
-  if (!t || ASKING_WORDS.test(t.replace(ADVERT_PITCH, " ").slice(0, ASKING_WINDOW))) return false;
-  if (t.endsWith("?") && t.length <= SHORT_QUESTION) return false;
-  return ADVERT_WORDS.test(t);
+  const body = t.replace(ADVERT_PITCH, " ").replace(RHETORICAL_QUESTION, " ");
+  return !ASKING_WORDS.test(body.slice(0, ASKING_WINDOW)) && ADVERT_WORDS.test(body);
+}
+
+/** Title and address words that name no place: the type, the deal and the filler. A name is a word of four letters or more not in here. */
+const NAME_STOP = new Set(["office", "studio", "space", "apartment", "house", "townhouse", "condo", "land", "unit", "rent", "sale", "road", "street", "avenue", "lane", "drive", "close", "trace", "gardens", "village", "lands", "towers", "with", "from", "that", "this"]);
+
+/** The title and address words that name the listing's place, lower case. */
+const placeWords = (l: Pick<Listing, "title" | "address">): string[] =>
+  [...new Set((`${l.title ?? ""} ${l.address ?? ""}`.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !NAME_STOP.has(w)))];
+
+/** The text names the listing: two of its place words (or all of them, when it has only one) appear in it. */
+function namesListing(text: string, l: Pick<Listing, "title" | "address">): boolean {
+  const words = placeWords(l);
+  if (!words.length) return false;
+  const said = new Set(text.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+  return words.filter((w) => said.has(w)).length >= Math.min(2, words.length);
+}
+
+/** A size ("640 sq ft") is wording a request uses too, so it is no advert sign for isOwnListingAdvert. */
+const SQ_FT = /\bsq\.?\s*f(?:t|eet)\b/gi;
+
+/**
+ * True when an ask is the listing's own advert come back as a request: the ask text has advert wording (any of it, even when
+ * asking words kept looksLikeAdvert false, but not a size alone), its budget is the listing's price in the same currency, and
+ * either its stated floor size is the listing's square feet or the text names the listing (its title or address). Pure. Automatch
+ * drops such a pair.
+ */
+export function isOwnListingAdvert(ask: Pick<AutomatchAsk, "text" | "budget" | "currency" | "floor">, l: Pick<Listing, "title" | "address" | "price" | "currency" | "squareFeet">): boolean {
+  const text = ask.text ?? "";
+  if (!ADVERT_WORDS.test(text.replace(SQ_FT, " ")) || !l.price || ask.budget == null) return false;
+  if (ask.budget !== l.price || ask.currency !== String(l.currency).toUpperCase()) return false;
+  const floor = listingFloorSqft(l);
+  const sameFloor = floor != null && (ask.floor?.min ?? ask.floor?.max) === floor;
+  return sameFloor || namesListing(text, l);
 }
 
 /**
