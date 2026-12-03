@@ -17,6 +17,7 @@ import { PreviouslyEmailed } from "./previously-emailed";
 import { viewer } from "../viewer";
 import { HowItMatches } from "./how-it-matches";
 import { ScoreBadge } from "./score-badge";
+import { SizeFlexControl } from "./flex-button";
 
 /**
  * 1on1 CRM Automatch: WhatsApp buyer and renter demand (the Supply & Demand store) matched against our active CRM listings,
@@ -233,6 +234,9 @@ function PairCard({ r }: { r: AutomatchRow }) {
         <p className="rt-muted text-xs">{r.posts === 1 ? "1 post" : `${r.posts} posts`}</p>
         {r.asked > 1 ? <p className="rt-muted text-xs">Asked {r.asked} times</p> : null}
         {r.sizeHold ? <p className="rt-chip mt-1 inline-flex text-xs">{holdLabel(r.sizeHold)}</p> : null}
+        {a.postId && (r.sizeHold?.kind === "flex" || r.sizeFlex) ? (
+          <SizeFlexControl requestId={a.postId} listingKey={r.listingKey} confirmed={r.sizeFlex ? `${r.sizeFlex.by} · ${dateAst(r.sizeFlex.at)}` : null} />
+        ) : null}
       </div>
       <p className="rt-muted text-sm md:col-span-3">{r.reason}</p>
     </li>

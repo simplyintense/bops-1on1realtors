@@ -13,7 +13,7 @@ import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
 import type { FeatureCode } from "./search-filters.ts";
 import { askedSizeLabel, sizeLabel, type Size } from "./size.ts";
-import { listingFloorSqft, type SizeHold } from "./size-gate.ts";
+import { listingFloorSqft, type FlexConfirm, type SizeHold } from "./size-gate.ts";
 
 /**
  * 1on1 CRM Automatch: WhatsApp demand (people looking, from the search store) against our active CRM listings, each pair
@@ -54,6 +54,9 @@ import { listingFloorSqft, type SizeHold } from "./size-gate.ts";
  * names a floor area (or, failing that, a lot size), a listing far too small or far too big is dropped from every count and list. A
  * listing a little under the ask (down to 75% of the least asked) is held for the agent to confirm the client can go smaller, and one
  * with no floor area or lot size listed, or a commercial listing whose floor area is just its land figure, is held for verification.
+ * Once the agent confirms that flexibility the pair is sent with a note (`sizeFlex`); a verify hold is never cleared that way. A
+ * commercial ask for a warehouse or an office is also checked against the kind of space listed (space-use.ts): the other kind is
+ * dropped, and a listing that shows no kind is held for the agent to check.
  * A held pair is never emailed to an agent. A request with no size is scored exactly as before. A text naming several different figures
  * for one kind stores no size for that kind (flow/size.ts): on a request it is "no size asked"; on a listing it is "no size listed", so
  * the pair is held for verification.
@@ -144,8 +147,11 @@ export type ScoreParts = { price: number; area: number; beds: number; saleRent: 
  */
 export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null } };
 export type Band = "strong" | "fair";
-/** `sizeHold` is set when the square footage gate (size-gate.ts) holds the pair for the agent to confirm before it is sent. */
-export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation; sizeHold?: SizeHold };
+/**
+ * `sizeHold` is set when the square footage or kind-of-space gate (size-gate.ts) holds the pair for the agent to confirm before it is
+ * sent. `sizeFlex` is set when the agent has confirmed the client can go smaller, so a flexible size hold was sent instead.
+ */
+export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation; sizeHold?: SizeHold; sizeFlex?: FlexConfirm };
 /**
  * One row after folding: the representative pair of one request's reposts on a listing (the marked copy, else the best), the posts
  * they add up to, and every folded ask's id (the representative's included), so a link to any of them still finds the row.

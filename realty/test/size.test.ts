@@ -291,5 +291,6 @@ test("the CRM read asks for lot_size_value and lot_size_unit, and falls back wit
   const without = await run(false);
   assert.equal(without.listings.length, 1, "the listing is still there");
   assert.equal(without.listings[0].lotSqft, 43_560, "the legacy lot_size text is read instead");
-  assert.ok(without.selects.length === 2 && !without.selects[1].includes("lot_size_value"));
+  // Both lot tiers are refused (lot_size_value is in each), so the last read is the plain list.
+  assert.ok(without.selects.length === 3 && !without.selects[2].includes("lot_size_value"));
 });

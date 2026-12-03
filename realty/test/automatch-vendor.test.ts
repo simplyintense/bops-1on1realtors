@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { MemoryAreaResolver, type Place } from "../flow/areas.ts";
 import { FAIR, STRONG } from "../flow/automatch.ts";
-import type { CrmClientDemand } from "../crm.ts";
+import { clientFlexConfirm } from "../flow/size-gate.ts";
+import { Crm, crmEnv, type CrmClientDemand } from "../crm.ts";
 import type { AgentReply } from "../node/agent-search.ts";
 import { automatchVendor, VENDOR_CLIENT_MAX_AGE_DAYS, VENDOR_REQUEST_MAX_AGE_DAYS } from "../node/automatch-vendor.ts";
 import type { SearchRow } from "../node/search-store.ts";
@@ -117,7 +118,7 @@ async function run(body: unknown, o: RunOpts = {}): Promise<AgentReply> {
   });
 }
 
-type ClientOut = { client_id: string; name: string | null; client_type: string; intent: string; locations: string[]; bedrooms_min: number | null; bedrooms_max: number | null; score: number; reasons: string[]; status: string | null };
+type ClientOut = { client_id: string; name: string | null; client_type: string; intent: string; locations: string[]; bedrooms_min: number | null; bedrooms_max: number | null; score: number; reasons: string[]; status: string | null; size_hold?: string };
 type DemandOut = { id: string; title: string; score: number; reasons: string[]; excerpt: string | null; post_url: string | null; posted_at: string | null };
 const clientsOf = (r: AgentReply) => r.body.client_matches as ClientOut[];
 const demandOf = (r: AgentReply) => r.body.whatsapp_requests as DemandOut[];
@@ -323,7 +324,8 @@ test("a view that refuses the read is a warning and no client matches: no fallba
     assert.deepEqual(clientsOf(r), [], String(status));
     assert.equal(metaOf(r).crm_candidates, 0, String(status));
     assert.equal((metaOf(r).warnings as string[]).length, 1, String(status));
-    assert.deepEqual(urls.filter((u) => u.includes("/rest/v1/")).map((u) => new URL(u).pathname), ["/rest/v1/bops_crm_clients"], String(status));
+    // The column tiers may read the view more than once; every read is the view, never the table.
+    assert.deepEqual([...new Set(urls.filter((u) => u.includes("/rest/v1/")).map((u) => new URL(u).pathname))], ["/rest/v1/bops_crm_clients"], String(status));
     assert.deepEqual(demandOf(r).map((m) => m.id), ["D1"], "the WhatsApp requests are still scored");
   }
 });
@@ -334,6 +336,129 @@ test("a readable view is scored into client_matches, with no warning", async () 
   assert.deepEqual(clientIds(r), ["client-row-0001"]);
   assert.equal(metaOf(r).crm_candidates, 1);
   assert.equal(metaOf(r).warnings, undefined);
+});
+
+/* ---------------- the view's size columns, read in tiers (crm.ts clientDemand) ---------------- */
+
+const SIZE_UUID = "7d3e1f2a-9b4c-4e5d-8f6a-1b2c3d4e5f60";
+const CONFIRMED_AT = "2026-11-19T10:00:00.000Z";
+
+/** The view for clientDemand alone: the sign-in, then the rows with only the columns asked for (as PostgREST sends them); a refused column is a 400. */
+function viewOnly(rows: Record<string, unknown>[], refuse: string[], selects: string[], signInStatus = 200): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/auth/v1/token")) return signInStatus === 200 ? Response.json({ access_token: SESSION, expires_in: 3600 }) : new Response("no", { status: signInStatus });
+    const select = new URL(url).searchParams.get("select") ?? "";
+    selects.push(select);
+    const asked = select.split(",");
+    if (refuse.some((c) => asked.includes(c))) return new Response("column does not exist", { status: 400 });
+    return Response.json(rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => asked.includes(k)))));
+  }) as typeof fetch;
+}
+
+const SIZED_ROW = { ...VIEW_ROW, id: "c-floor", size_min: "20000", size_max: null, size_unit: "sq_ft", size_area_type: "floor", size_flexible: true, size_flexible_confirmed_by: SIZE_UUID, size_flexible_confirmed_at: CONFIRMED_AT, square_feet_min: "20000" };
+const ACRES_ROW = { ...VIEW_ROW, id: "c-land", size_min: 1, size_max: 2, size_unit: "acres", size_area_type: "land", size_flexible: false, size_flexible_confirmed_by: null, size_flexible_confirmed_at: null, square_feet_min: null };
+const FLAG_ROW = { ...VIEW_ROW, id: "c-flag", size_min: null, size_max: null, size_unit: null, size_area_type: null, size_flexible: true, size_flexible_confirmed_by: null, size_flexible_confirmed_at: null, square_feet_min: null };
+const SIZE_COLS = ["size_min", "size_max", "size_unit", "size_area_type", "size_flexible", "size_flexible_confirmed_by", "size_flexible_confirmed_at"];
+
+test("the view is read with the size columns first: sizes parsed (text numbers too, acres kept), flexibility only with a confirm time", async () => {
+  const selects: string[] = [];
+  const crm = new Crm(crmEnv(CRM_ENV)!, viewOnly([SIZED_ROW, ACRES_ROW, FLAG_ROW], [], selects));
+  const got = await crm.clientDemand();
+  assert.equal(selects.length, 1);
+  for (const col of [...SIZE_COLS, "square_feet_min"]) assert.ok(selects[0].split(",").includes(col), col);
+  assert.deepEqual(
+    { id: got[0].id, sizeMin: got[0].sizeMin, sizeMax: got[0].sizeMax, sizeUnit: got[0].sizeUnit, sizeAreaType: got[0].sizeAreaType, squareFeetMin: got[0].squareFeetMin },
+    { id: "c-floor", sizeMin: 20_000, sizeMax: null, sizeUnit: "sq_ft", sizeAreaType: "floor", squareFeetMin: 20_000 },
+  );
+  assert.equal(got[0].sizeFlexible, true);
+  assert.equal(got[0].sizeFlexibleBy, SIZE_UUID);
+  assert.equal(got[0].sizeFlexibleAt, CONFIRMED_AT);
+  assert.deepEqual({ sizeMin: got[1].sizeMin, sizeMax: got[1].sizeMax, sizeUnit: got[1].sizeUnit, sizeAreaType: got[1].sizeAreaType }, { sizeMin: 1, sizeMax: 2, sizeUnit: "acres", sizeAreaType: "land" });
+  assert.equal(got[2].sizeFlexible, true, "the flag is read");
+  assert.equal(got[2].sizeFlexibleAt, null, "but with no confirm time it is not confirmed");
+  assert.equal(clientFlexConfirm(got[2]), undefined);
+  assert.deepEqual(clientFlexConfirm(got[0]), { by: "CRM record", at: CONFIRMED_AT });
+});
+
+test("a CRM without the size columns reads square_feet_min alone, then the plain list; a failure that isn't a refusal throws", async () => {
+  const selects: string[] = [];
+  const got = await new Crm(crmEnv(CRM_ENV)!, viewOnly([SIZED_ROW], ["size_min"], selects)).clientDemand();
+  assert.equal(selects.length, 2, "the size columns refused, then square_feet_min alone");
+  assert.ok(selects[1].split(",").includes("square_feet_min") && !selects[1].split(",").includes("size_min"));
+  assert.equal(got[0].squareFeetMin, 20_000, "the legacy minimum still reads");
+  assert.equal(got[0].sizeMin, null);
+  assert.equal(got[0].sizeFlexible, false);
+
+  const plain: string[] = [];
+  const bare = await new Crm(crmEnv(CRM_ENV)!, viewOnly([SIZED_ROW], ["size_min", "square_feet_min"], plain)).clientDemand();
+  assert.equal(plain.length, 3, "the plain list is the last try");
+  assert.equal(plain[2].split(",").includes("square_feet_min"), false);
+  assert.equal(bare[0].squareFeetMin, null);
+  assert.equal(bare[0].id, "c-floor", "every client still listed");
+
+  await assert.rejects(new Crm(crmEnv(CRM_ENV)!, viewOnly([SIZED_ROW], [], [], 400)).clientDemand(), /couldn't sign in/);
+});
+
+test("a refused size tier is not tried again within 10 minutes, and is after", async () => {
+  let t = 0;
+  const selects: string[] = [];
+  const crm = new Crm(crmEnv(CRM_ENV)!, viewOnly([SIZED_ROW], ["size_min"], selects), () => t);
+  await crm.clientDemand();
+  const sizeReads = () => selects.filter((s) => s.includes("size_min")).length;
+  assert.equal(sizeReads(), 1);
+  t = 599_000;
+  await crm.clientDemand();
+  assert.equal(sizeReads(), 1, "not within 10 minutes");
+  t = 600_000;
+  await crm.clientDemand();
+  assert.equal(sizeReads(), 2, "tried again after 10 minutes");
+});
+
+/* ---------------- the client's size in the vendor matching (size-gate.ts) ---------------- */
+
+/** A buyer asking for a floor area of at least `min` sq ft (the CRM's size columns, as clientDemand gives them). */
+const SIZED = (over: Partial<CrmClientDemand> = {}): CrmClientDemand => CLIENT({ sizeMin: 20_000, sizeMax: null, sizeUnit: "sq_ft", sizeAreaType: "floor", ...over });
+
+test("a client asking 20,000 sq ft minimum: a 5,000 sq ft offer is out; 18,000 is held with size_hold and shown", async () => {
+  const out = await run({ ...WEST_HILLS_FLAT, square_feet: 5_000 }, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(out), []);
+  assert.equal(metaOf(out).crm_candidates, 1, "still a candidate, dropped by the size gate");
+
+  const held = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(held), ["client-1"]);
+  assert.equal(clientsOf(held)[0].size_hold, "18,000 sq ft is 10% under the 20,000 sq ft or more asked: confirm the client can go smaller before sending");
+  assert.match(clientsOf(held)[0].reasons[0], /18,000 sq ft is 10% under/);
+});
+
+test("a flexible-confirmed client gets 18,000 sq ft without size_hold, with a note; a flag with no confirm time is still held", async () => {
+  const confirmed = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED({ sizeFlexible: true, sizeFlexibleAt: CONFIRMED_AT, sizeFlexibleBy: SIZE_UUID })], demand: [] });
+  assert.deepEqual(clientIds(confirmed), ["client-1"]);
+  assert.equal("size_hold" in clientsOf(confirmed)[0], false);
+  assert.match(clientsOf(confirmed)[0].reasons[0], /the client is confirmed flexible on size/);
+  assert.equal(JSON.stringify(confirmed).includes(SIZE_UUID), false, "the staff uuid is never in the reply");
+
+  const flagOnly = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED({ sizeFlexible: true, sizeFlexibleAt: null })], demand: [] });
+  assert.ok(clientsOf(flagOnly)[0].size_hold, "held");
+});
+
+test("an offer with no floor area holds a sized client for verification, never sends them", async () => {
+  const r = await run(WEST_HILLS_FLAT, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(r), ["client-1"]);
+  assert.equal(clientsOf(r)[0].size_hold, "Floor area not listed: verify it before sending");
+});
+
+test("a client with no size is untouched: no size_hold, no size wording, even for a small offer", async () => {
+  const r = await run({ ...WEST_HILLS_FLAT, square_feet: 5_000 }, { clients: [CLIENT()], demand: [] });
+  assert.deepEqual(clientIds(r), ["client-1"]);
+  assert.equal("size_hold" in clientsOf(r)[0], false);
+  assert.doesNotMatch(clientsOf(r)[0].reasons[0], /sq ft/);
+});
+
+test("the offer's square_feet is a number or text; anything else is a 400", async () => {
+  const r = await run({ ...WEST_HILLS_FLAT, square_feet: true }, { clients: [], demand: [] });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, "square_feet must be a number or text.");
 });
 
 /* ---------------- CRM eligibility ---------------- */

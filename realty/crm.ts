@@ -34,9 +34,14 @@ export class Crm {
   private signingIn: Promise<string> | null = null;
   private fetcher: typeof fetch;
 
-  constructor(e: Env, fetcher: typeof fetch = fetch) {
+  /** clientDemand's column tiers: when each (the plain list excepted) is tried again after the CRM refused it (ms; 0: try now). */
+  private clientRetryAt = [0, 0];
+  private readonly now: () => number;
+
+  constructor(e: Env, fetcher: typeof fetch = fetch, now: () => number = Date.now) {
     this.e = e;
     this.fetcher = fetcher;
+    this.now = now;
   }
 
   /** The bot's session token: reused until a minute before it expires, then a fresh sign-in. */
@@ -123,7 +128,30 @@ export class Crm {
    * CLIENT_DEMAND_COLUMNS names are read, never notes, contact details or requirement text.
    */
   async clientDemand(): Promise<CrmClientDemand[]> {
-    return (await this.readAll("bops_crm_clients", CLIENT_DEMAND_COLUMNS)).map(demandOf);
+    return (await this.readClientTiers()).map(demandOf);
+  }
+
+  /**
+   * The view's rows in the richest column tier the CRM accepts: the new size columns with square_feet_min, then square_feet_min alone,
+   * then the plain list (always the last try). A tier the CRM refuses is skipped for COLUMN_RETRY_MS, then tried again, so a CRM
+   * without the size columns reads as it did before. A failure that isn't about the columns (sign-in, network) comes back on the plain
+   * read too, and throws from there.
+   */
+  private async readClientTiers(): Promise<Record<string, unknown>[]> {
+    const tiers = [
+      [CLIENT_DEMAND_COLUMNS, ...CLIENT_SIZE_COLUMNS, CLIENT_LEGACY_SIZE_COLUMN].join(","),
+      [CLIENT_DEMAND_COLUMNS, CLIENT_LEGACY_SIZE_COLUMN].join(","),
+      CLIENT_DEMAND_COLUMNS,
+    ];
+    for (let i = 0; i < tiers.length - 1; i++) {
+      if (this.now() < this.clientRetryAt[i]) continue;
+      try {
+        return await this.readAll("bops_crm_clients", tiers[i]);
+      } catch {
+        this.clientRetryAt[i] = this.now() + COLUMN_RETRY_MS;
+      }
+    }
+    return this.readAll("bops_crm_clients", tiers[tiers.length - 1]);
   }
 
   /** One approved proposal's row. Refuses unless ONEON1_CRM_WRITES=1 and the proposal is approved and unblocked. */
@@ -164,12 +192,32 @@ export type CrmClientDemand = {
   preferredLocations: unknown[];
   propertyTypes: string[];
   updatedAt: string | null;
+  /** The client's size requirements (CRM draft PR #62; absent or null when the CRM hasn't got the columns). See clientSizeAsk in size-gate.ts. */
+  sizeMin?: number | null;
+  sizeMax?: number | null;
+  sizeUnit?: "sq_ft" | "acres" | null;
+  sizeAreaType?: "floor" | "land" | null;
+  sizeFlexible?: boolean;
+  /** The staff user who confirmed the client can go smaller: a uuid, never shown as a name. */
+  sizeFlexibleBy?: string | null;
+  sizeFlexibleAt?: string | null;
+  /** The legacy minimum floor area (square_feet_min, integer sq ft). */
+  squareFeetMin?: number | null;
 };
 
 const CLIENT_DEMAND_COLUMNS = "id,agent_id,name,status,is_purchaser,is_vendor,listing_type,budget_min,budget_max,budget_currency,bedrooms_min,bedrooms_max,preferred_locations,property_types,updated_at";
+/**
+ * The client size columns, read in the first tier only (CRM draft PR #62, docs/size-requirements.md, not merged: the CRM may refuse
+ * them, and clientDemand falls back). CLIENT_LEGACY_SIZE_COLUMN is the old minimum floor area, unchanged, read in the second tier too.
+ */
+export const CLIENT_SIZE_COLUMNS = ["size_min", "size_max", "size_unit", "size_area_type", "size_flexible", "size_flexible_confirmed_by", "size_flexible_confirmed_at"];
+const CLIENT_LEGACY_SIZE_COLUMN = "square_feet_min";
+/** A refused column tier is tried again this long after the CRM refused it. */
+const COLUMN_RETRY_MS = 10 * 60_000;
 
 /** A CRM row as a CrmClientDemand. Numbers that PostgREST sends as text are read as numbers; anything else is null. */
 function demandOf(r: Record<string, unknown>): CrmClientDemand {
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
   return {
     id: String(r.id),
     agentId: r.agent_id == null ? null : Number(r.agent_id),
@@ -186,6 +234,14 @@ function demandOf(r: Record<string, unknown>): CrmClientDemand {
     preferredLocations: Array.isArray(r.preferred_locations) ? r.preferred_locations : [],
     propertyTypes: Array.isArray(r.property_types) ? r.property_types.filter((t): t is string => typeof t === "string") : [],
     updatedAt: (r.updated_at as string) ?? null,
+    sizeMin: numberOrNull(r.size_min),
+    sizeMax: numberOrNull(r.size_max),
+    sizeUnit: r.size_unit === "sq_ft" || r.size_unit === "acres" ? r.size_unit : null,
+    sizeAreaType: r.size_area_type === "floor" || r.size_area_type === "land" ? r.size_area_type : null,
+    sizeFlexible: r.size_flexible === true,
+    sizeFlexibleBy: text(r.size_flexible_confirmed_by),
+    sizeFlexibleAt: text(r.size_flexible_confirmed_at),
+    squareFeetMin: numberOrNull(r.square_feet_min),
   };
 }
 

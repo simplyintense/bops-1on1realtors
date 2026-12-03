@@ -3,6 +3,7 @@ import { furnishingLabel, parseFurnishing } from "./furnishing.ts";
 import { isUsd, moneyWithTtd, shortMoney } from "./fx.ts";
 import { followUpsOf, isHidden, type FollowUp, type StatusRow } from "./match-status.ts";
 import { shortListingTitle } from "./listing-title.ts";
+import type { FlexConfirm, SizeHold } from "./size-gate.ts";
 
 /**
  * Automatch lead cards: one card per Automatch row scoring 75 and above (STRONG), for the agent who holds the listing and for
@@ -38,6 +39,10 @@ export type LeadInput = {
   asked?: number;
   /** Every post id the row folds, the representative's own included. A mark or an alert under any of them is this row's. */
   foldedPostIds?: string[];
+  /** The square footage hold on the row, when the agent still has to confirm it (size-gate.ts). Shown on the card. */
+  sizeHold?: SizeHold;
+  /** The agent's "client is flexible on size" confirm on the row: who and when (size-flex.ts). */
+  sizeFlex?: FlexConfirm;
   ask: {
     /** The ask's request id (requestIdOf of its first message), or null when it has none (no card then). */
     postId: string | null;
@@ -124,6 +129,10 @@ export type LeadCardView = {
   matchedAt: string;
   stale: boolean;
   follow: FollowUp | null;
+  /** The square footage hold, when the match is held (a flex hold gets the confirm button). */
+  hold?: SizeHold;
+  /** The agent's flexibility confirm, when given: who and when. */
+  sizeFlex?: FlexConfirm;
 };
 
 /** One ask's cards for one agent (or the office): the desk's header is shown once, then one sub-block per listing. */
@@ -412,6 +421,8 @@ export function leadsView(
       matchedAt: at,
       stale: isStale(at, follow, o.now),
       follow,
+      ...(r.sizeHold ? { hold: r.sizeHold } : {}),
+      ...(r.sizeFlex ? { sizeFlex: r.sizeFlex } : {}),
     });
   }
   return { cards, groups: groupLeadCards(cards), hidden, attention };
