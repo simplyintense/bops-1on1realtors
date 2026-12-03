@@ -3,7 +3,10 @@ import { NEARBY_WRONG_AREA_POINTS } from "./agent-feedback.ts";
 import {
   AREA_IN_REGION,
   FAIR,
+  BASE_POINTS,
   KIND_MISMATCH_PENALTY,
+  LOT_BAND,
+  LOT_WEIGHT,
   RECENCY_TIERS,
   STRONG,
   WEIGHT,
@@ -24,10 +27,12 @@ import type { Listing } from "./source.ts";
  */
 
 export type ScoreFactor = {
-  id: "area" | "price" | "beds" | "saleRent" | "kind" | "recency";
+  id: "area" | "price" | "beds" | "saleRent" | "kind" | "recency" | "lot";
   label: string;
   points: number;
   detail: string;
+  /** Scored only when the request and the listing both give the figure. Not part of the 100 (see lotBasis). */
+  optional?: boolean;
 };
 
 export type GlossaryEntry = { term: string; meaning: string };
@@ -46,6 +51,8 @@ export type HowItScoresGuide = {
   fair: number;
   factors: readonly ScoreFactor[];
   maxPoints: number;
+  /** The lot part: its points, the share a lot may fall short before it scores 0, and the total it is scaled from when present. */
+  lot: { points: number; bandPercent: number; outOf: number };
   priceBandPercent: number;
   nearbyPoints: number;
   regionPoints: number;
@@ -72,6 +79,7 @@ const ffeVsFf: number = furnishingMismatchPenalty("rent", "FFE", "FF").points;
 const ffVsFfe: number = furnishingMismatchPenalty("rent", "FF", "FFE").points;
 const extraBedPoints = WEIGHT.beds / 2;
 const priceBandPercent = Math.round(PRICE_BAND * 100);
+const lotBandPercent = Math.round(LOT_BAND * 100);
 
 function pointsWord(n: number): string {
   return n === 1 ? "1 point" : `${n} points`;
@@ -130,6 +138,13 @@ export function scoreFactors(): ScoreFactor[] {
       label: "How recent the request is",
       points: RECENCY_TIERS[0]?.[1] ?? 0,
       detail: recencyDetail(),
+    },
+    {
+      id: "lot",
+      label: "Lot size",
+      points: LOT_WEIGHT,
+      optional: true,
+      detail: `Only when the request states a lot size (for example “1 acre” or “10,000 sq ft lot”) and the listing has one. A lot at or above the asked size scores ${pointsWord(LOT_WEIGHT)}; one size is read as the smallest wanted. Below it the score falls in a straight line to 0 once the lot is ${lotBandPercent}% short. A range (“1 to 2 acres”) is full inside it and falls away ${lotBandPercent}% past either end. If the request or the listing gives no lot size, the part is left out: no points, no penalty, and the match is scored out of the other ${BASE_POINTS}. When it is included the total is out of ${BASE_POINTS + LOT_WEIGHT}, scaled back to 100. Floor area is not scored.`,
     },
   ];
 }
@@ -197,6 +212,10 @@ export function workedExamples(): WorkedExample[] {
   });
   const capped = scorePair(sampleAsk(), sampleListing({ id: "how-it-scores-3", title: "2 bed apartment, Westmoorings", furnishing: "UF" }), { areaRelation: "same", now });
   const flexible = scorePair(sampleAsk(), sampleListing({ id: "how-it-scores-4", title: "2 bed apartment, Westmoorings", furnishing: "UF", furnishingFlexible: true }), { areaRelation: "same", now });
+  const lotAsk = sampleAsk({ area: "Westmoorings", beds: 3, budget: 2_500_000, currency: "TTD", type: "house", listingType: "sale", furnishing: undefined, lot: { min: 10_000, max: null } });
+  const lotListing = (id: string, lotSqft: number) =>
+    sampleListing({ id, title: "3 bed house, Westmoorings", listingType: "sale", beds: 3, baths: 2, price: 2_400_000, furnishing: undefined, lotSqft });
+  const lotShort = scorePair(lotAsk, lotListing("how-it-scores-5", 9_000), { areaRelation: "same", now });
   return [
     {
       id: "same-ff",
@@ -230,6 +249,14 @@ export function workedExamples(): WorkedExample[] {
       result: flexible,
       band: bandOf(flexible.score),
     },
+    {
+      id: "lot-short",
+      title: "A lot a little under what was asked",
+      ask: "3 bed house in Westmoorings for sale, budget TT$2,500,000, at least 10,000 sq ft of land, posted today.",
+      listing: "3 bed house in Westmoorings, listed at TT$2,400,000, on a 9,000 sq ft lot.",
+      result: lotShort,
+      band: bandOf(lotShort.score),
+    },
   ];
 }
 
@@ -239,7 +266,8 @@ export function howItScoresGuide(): HowItScoresGuide {
     strong: STRONG,
     fair: FAIR,
     factors,
-    maxPoints: factors.reduce((n, f) => n + f.points, 0),
+    maxPoints: factors.filter((f) => !f.optional).reduce((n, f) => n + f.points, 0),
+    lot: { points: LOT_WEIGHT, bandPercent: lotBandPercent, outOf: BASE_POINTS + LOT_WEIGHT },
     priceBandPercent,
     nearbyPoints,
     regionPoints: AREA_IN_REGION,
@@ -256,7 +284,7 @@ export function howItScoresGuide(): HowItScoresGuide {
       furnishingNoPenaltyLine(),
       `A furnished or FFE request against an unfurnished rental (or the other way around) loses ${pointsWord(hardMismatch)}, and the score cannot reach a strong match (it is capped at ${FURNISHING_MISMATCH_SCORE_CAP}). A listing marked “furnishing flexible” (the owner is willing to furnish or unfurnish) takes no furnishing penalty and no cap.`,
       `A request for only a house against an apartment or condo, a request for a standalone house against a townhouse or apartment, or a request for only an apartment against a house loses ${pointsWord(KIND_MISMATCH_PENALTY)}. A request that names more than one kind, a villa, or “home” alone, and a listing whose type is not known, take no penalty.`,
-      "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty.",
+      "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty. A missing lot size, on either side, is different: the lot part is left out altogether, so it neither adds nor takes away.",
     ],
     teachAndFeedback: [
       "Places and nearby pairs taught on the Teach page are used when Auto-Match decides whether a listing is in the same area or nearby, including a taught drive time on a nearby pair.",

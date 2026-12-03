@@ -72,13 +72,13 @@ export default async function HowItScoresPage() {
         <h2 id="factors-heading" className="text-2xl font-semibold">
           How the 100 points are made up
         </h2>
-        <p className="rt-muted mt-2 text-sm">The parts add up to {guide.maxPoints}. The score is their rounded sum, then any furnishing deduction is taken off, and the result is kept between 0 and 100.</p>
+        <p className="rt-muted mt-2 text-sm">The parts add up to {guide.maxPoints}. The score is their rounded sum, then any furnishing deduction is taken off, and the result is kept between 0 and 100. Lot size is the one extra part: when a request and a listing both give a lot size it adds up to {guide.lot.points} points, and the total is scaled back to 100 (it is out of {guide.lot.outOf}), so a strong or fair match means the same either way.</p>
         <ol className="mt-4 grid gap-3">
           {guide.factors.map((f) => (
             <li key={f.id} className="rt-card p-4">
               <div className="flex items-baseline justify-between gap-3">
-                <h3 className="font-medium">{f.label}</h3>
-                <p className="text-sm font-semibold tabular-nums">{f.points}</p>
+                <h3 className="font-medium">{f.label}{f.optional ? " (only when both sides give it)" : ""}</h3>
+                <p className="text-sm font-semibold tabular-nums">{f.optional ? `up to ${f.points}` : f.points}</p>
               </div>
               <p className="rt-muted mt-2 text-sm">{f.detail}</p>
             </li>
