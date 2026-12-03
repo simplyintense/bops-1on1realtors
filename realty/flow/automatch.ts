@@ -11,6 +11,7 @@ import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } fr
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
+import type { FeatureCode } from "./search-filters.ts";
 import { askedSizeLabel, sizeLabel, type Size } from "./size.ts";
 import type { SizeHold } from "./size-gate.ts";
 
@@ -42,7 +43,11 @@ import type { SizeHold } from "./size-gate.ts";
  * flexible, unknown or null, same-state, and sales are unchanged. A typeless ask that names bedrooms is treated as
  * residential and will not match a commercial listing. The kind penalty (kindMismatchPenalty) takes off 30 (KIND_MISMATCH_PENALTY)
  * for a house-only ask against an apartment, a standalone ask against a townhouse or apartment, or an apartment-only ask against
- * a house. Anything else (both kinds named, "home" alone, a villa, an unknown listing type) takes no penalty.
+ * a house. When the title names no kind, the CRM style does: house, or apartment-townhouse (which counts as an apartment for this, so only
+ * the house-only and standalone asks are penalised). Anything else (both kinds named, "home" alone, a villa, an unknown listing type) takes no penalty.
+ * Category (usage and style, categoryOfListing) is a hard exclude in live matching, so it is not scored here.
+ * Features (featureFit) are a signed part, never an exclusion: a feature the ask names and the listing lists adds 3 (up to 6); one it
+ * does not list takes 5 off (up to 10). Only when the listing has a features list. Office space counts for a residential ask only.
  * Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
  * Square footage (size-gate.ts) is a firm check, not a score part, and it runs before the feedback and the folding: when the request
@@ -131,7 +136,7 @@ export type AutomatchAsk = {
 
 export type AreaRelation = "same" | "nearby";
 /** `lot` is present only when the ask and the listing both gave a lot size; absent means "not compared", not 0. */
-export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number };
+export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number; features?: number };
 /**
  * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it (furnishing,
  * or a region-only ask's REGION_ONLY_SCORE_CAP; a region-only pair can have points 0 here), so
@@ -161,6 +166,10 @@ function askKinds(ask: Omit<AutomatchAsk, "id">): Set<KindName> {
 
 const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
 
+/** The kind a CRM style gives a listing whose title names none: house, or apartment-townhouse (its word, and the kind it is checked as). */
+const styleKind = (style: string | null | undefined): { word: string; kind: KindName } | null =>
+  style === "house" ? { word: "house", kind: "house" } : style === "apartment-townhouse" ? { word: "apartment or townhouse", kind: "apartment" } : null;
+
 /**
  * The kind penalty, 30 points, for three mismatches only: a house-only ask (house, bungalow, stand alone, detached or single family,
  * and no townhouse, apartment, condo, flat, unit or villa) against an apartment or condo; a standalone ask (stand alone, detached or
@@ -169,8 +178,14 @@ const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
  */
 export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): { points: number; text: string | null } {
   const named = askKinds(ask);
-  const listed = listingTypeWord(l.title, l.propertyKind);
-  const listedKind: KindName | null = listed === "townhouse" ? "townhouse" : listed === "apartment" || listed === "condo" ? "apartment" : listed === "house" || listed === "bungalow" ? "house" : null;
+  // When the title names no kind, the CRM's style does: house, or apartment-townhouse (either; the apartment kind stands for it, so
+  // only the house-only and standalone asks are penalised against it).
+  const titled = listingTypeWord(l.title, l.propertyKind);
+  const fromStyle = titled ? null : styleKind(l.style);
+  const listed = titled ?? fromStyle?.word ?? null;
+  const listedKind: KindName | null = fromStyle
+    ? fromStyle.kind
+    : listed === "townhouse" ? "townhouse" : listed === "apartment" || listed === "condo" ? "apartment" : listed === "house" || listed === "bungalow" ? "house" : null;
   if (!listed || !listedKind) return { points: 0, text: null };
   const houseFamily = named.has("house") || named.has("standalone");
   const standaloneOnly = named.has("standalone") && !named.has("townhouse") && !named.has("apartment");
@@ -181,6 +196,41 @@ export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): 
   if (houseOnly && listedKind === "apartment") return hit(`asked for a house only, listing is ${article(listed)} ${listed}`);
   if (apartmentOnly && listedKind === "house") return hit(`asked for an apartment, listing is ${article(listed)} ${listed}`);
   return { points: 0, text: null };
+}
+
+/** The features an ask names, by tight phrases in its text (not search-filters' FTS words). `residential` ones count only for a residential ask. */
+const ASK_FEATURES: readonly { code: FeatureCode; label: string; re: RegExp; residential?: true }[] = [
+  { code: "pool", label: "pool", re: /\bpool\b/i },
+  { code: "gym", label: "gym", re: /\bgym\b/i },
+  { code: "garden", label: "garden", re: /\b(?:garden|yard)\b/i },
+  { code: "balcony", label: "balcony", re: /\bbalcon(?:y|ies)\b/i },
+  { code: "gated_compound", label: "gated compound", re: /\bgated\b/i },
+  { code: "pet_friendly", label: "pet friendly", re: /\bpet[\s-]?friendly\b|\bpets allowed\b|\bwith (?:a )?(?:dogs?|cats?|pets?)\b/i },
+  { code: "parking_spaces", label: "parking", re: /\b(?:parking|garage|carport)\b/i },
+  { code: "kitchen_apps", label: "kitchen appliances", re: /\bappliances\b/i },
+  { code: "utilities_included", label: "utilities included", re: /\butilities\s+included\b/i },
+  { code: "security", label: "security", re: /\bsecurity\b(?!\s+deposit)/i },
+  { code: "office_space", label: "office space", re: /\b(?:office space|home office|study)\b/i, residential: true },
+];
+export const FEATURE_HIT_POINTS = 3;
+export const FEATURE_HIT_MAX = 6;
+export const FEATURE_MISS_POINTS = 5;
+export const FEATURE_MISS_MAX = 10;
+
+/**
+ * The features part: each feature the ask names that the listing lists adds FEATURE_HIT_POINTS (at most FEATURE_HIT_MAX), and each one
+ * it does not list takes FEATURE_MISS_POINTS off (at most FEATURE_MISS_MAX). Only when the listing has a features list and the ask names
+ * one; otherwise null (no part). Never excludes. Pure.
+ */
+export function featureFit(ask: Omit<AutomatchAsk, "id">, askCategory: string | null, listed: readonly string[] | null | undefined): { points: number; text: string } | null {
+  if (!listed?.length || !ask.text) return null;
+  const residential = askCategory === "residential";
+  const named = ASK_FEATURES.filter((f) => (!f.residential || residential) && f.re.test(ask.text ?? ""));
+  if (!named.length) return null;
+  const has = named.filter((f) => listed.includes(f.code));
+  const lacks = named.filter((f) => !listed.includes(f.code));
+  const points = Math.min(FEATURE_HIT_MAX, has.length * FEATURE_HIT_POINTS) - Math.min(FEATURE_MISS_MAX, lacks.length * FEATURE_MISS_POINTS);
+  return { points, text: [...has.map((f) => `has ${f.label}`), ...lacks.map((f) => `no ${f.label} listed`)].join(", ") };
 }
 
 /**
@@ -253,12 +303,13 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   }
 
   const lot = lotFit(ask.lot, l.lotSqft);
-  const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points, ...(lot ? { lot: lot.points } : {}) };
+  const feat = featureFit(ask, askCategory, l.features);
+  const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points, ...(lot ? { lot: lot.points } : {}), ...(feat ? { features: feat.points } : {}) };
   const flexible = listingIsFurnishingFlexible(l);
   const rawFurnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
   const furnish = flexible && rawFurnish.points > 0 ? { points: 0, text: "furnishing flexible (no penalty)" } : rawFurnish;
   const kindPenalty = kindMismatchPenalty(ask, l);
-  const bits = [area.text, beds.text, price.text, lot?.text, recency.text, furnish.text, kindPenalty.text];
+  const bits = [area.text, beds.text, price.text, lot?.text, recency.text, furnish.text, kindPenalty.text, feat?.text];
   let score = Math.min(100, Math.max(0, totalScore(parts) - furnish.points - kindPenalty.points));
   if (furnish.points > 0 && score > FURNISHING_MISMATCH_SCORE_CAP) {
     score = FURNISHING_MISMATCH_SCORE_CAP;

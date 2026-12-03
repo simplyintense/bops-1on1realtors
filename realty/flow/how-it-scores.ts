@@ -4,6 +4,10 @@ import {
   AREA_IN_REGION,
   FAIR,
   BASE_POINTS,
+  FEATURE_HIT_MAX,
+  FEATURE_HIT_POINTS,
+  FEATURE_MISS_MAX,
+  FEATURE_MISS_POINTS,
   REGION_ONLY_SCORE_CAP,
   KIND_MISMATCH_PENALTY,
   LOT_BAND,
@@ -28,7 +32,7 @@ import type { Listing } from "./source.ts";
  */
 
 export type ScoreFactor = {
-  id: "area" | "price" | "beds" | "saleRent" | "kind" | "recency" | "lot";
+  id: "area" | "price" | "beds" | "saleRent" | "kind" | "recency" | "lot" | "features";
   label: string;
   points: number;
   detail: string;
@@ -126,13 +130,20 @@ export function scoreFactors(): ScoreFactor[] {
       id: "saleRent",
       label: "Sale or rent",
       points: WEIGHT.saleRent,
-      detail: `Sale versus rent must already agree for a pair to be considered, so this is ${pointsWord(WEIGHT.saleRent)} on every shown match.`,
+      detail: `Sale versus rent must already agree for a pair to be considered, so this is ${pointsWord(WEIGHT.saleRent)} on every shown match. A listing's sale or rent is its CRM deal (buy or rent) when the CRM gives one, else its listing type.`,
     },
     {
       id: "kind",
       label: "Property type",
       points: WEIGHT.kind,
-      detail: `The kind of place agrees: ${pointsWord(WEIGHT.kind)}. A mismatch scores 0. A typeless request that names bedrooms is treated as residential, so it will not match a commercial listing; a typeless request with no bedroom count is not kind-checked and still gets these points. “TH” is read as townhouse.`,
+      detail: `The kind of place agrees: ${pointsWord(WEIGHT.kind)}. A mismatch scores 0. A typeless request that names bedrooms is treated as residential, so it will not match a commercial listing; a typeless request with no bedroom count is not kind-checked and still gets these points. “TH” is read as townhouse. A listing's kind comes from its title, else its CRM style (house, or apartment or townhouse). Its CRM usage (residential, commercial, agricultural) or style (land, office, warehouse, venue) decides residential, commercial or land when it is given, and a listing in the other category is left out of matches, not just scored lower.`,
+    },
+    {
+      id: "features",
+      label: "Features",
+      points: FEATURE_HIT_MAX,
+      optional: true,
+      detail: `Only when the request names a feature (pool, gym, garden, balcony, gated, pet friendly, parking, appliances, utilities included, security; office space for a residential request) and the listing lists its features. Each one the listing has adds ${pointsWord(FEATURE_HIT_POINTS)} (up to ${FEATURE_HIT_MAX}). Each one it does not list takes ${pointsWord(FEATURE_MISS_POINTS)} off (up to ${FEATURE_MISS_MAX}). A listing with no features listed is not checked, and no feature excludes a listing. “Security deposit” does not count as security.`,
     },
     {
       id: "recency",
@@ -284,7 +295,7 @@ export function howItScoresGuide(): HowItScoresGuide {
     noPenalty: [
       furnishingNoPenaltyLine(),
       `A furnished or FFE request against an unfurnished rental (or the other way around) loses ${pointsWord(hardMismatch)}, and the score cannot reach a strong match (it is capped at ${FURNISHING_MISMATCH_SCORE_CAP}). A listing marked “furnishing flexible” (the owner is willing to furnish or unfurnish) takes no furnishing penalty and no cap.`,
-      `A request for only a house against an apartment or condo, a request for a standalone house against a townhouse or apartment, or a request for only an apartment against a house loses ${pointsWord(KIND_MISMATCH_PENALTY)}. A request that names more than one kind, a villa, or “home” alone, and a listing whose type is not known, take no penalty.`,
+      `A request for only a house against an apartment or condo, a request for a standalone house against a townhouse or apartment, or a request for only an apartment against a house loses ${pointsWord(KIND_MISMATCH_PENALTY)}. When the listing's title names no kind, its CRM style counts: a house-only or standalone request against an apartment-or-townhouse listing loses the same, and an apartment request against a house listing does too. A request that names more than one kind, a villa, or “home” alone, and a listing whose type is not known, take no penalty.`,
       "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty. A missing lot size, on either side, is different: the lot part is left out altogether, so it neither adds nor takes away.",
       "Square footage is a check, not a score part: when the request names a floor area, a listing far too small or far too big is left out, a listing a little under is held for the agent to confirm, and a listing with no floor area listed (or only its land area) is held for verification. A held match is not emailed until it is confirmed. A request that names no size is not checked.",
     ],
@@ -297,7 +308,7 @@ export function howItScoresGuide(): HowItScoresGuide {
       "If the client is already with another agent, or with another 1on1 agent, later similar requests (same person or a near-duplicate message) on that listing are dropped.",
       "If the listing is over budget, later similar requests on that listing whose budget still does not cover the price are dropped.",
       "If the client is unreachable, later similar requests from the same person are dropped. A different person asking for the same thing can still match.",
-      "The same WhatsApp request posted in more than one group, or posted again within two weeks, is treated as one request. Once a listing is marked Contacted, Viewing booked, Already in touch, or Closed, later similar requests on that listing (same person, or a near-duplicate message) are not sent as a new alert.",
+      "The same WhatsApp request posted in more than one place, or posted again within two weeks, is treated as one request. Once a listing is marked Contacted, Viewing booked, Already in touch, or Closed, later similar requests on that listing (same person, or a near-duplicate message) are not sent as a new alert.",
       "When the person asking is a 1on1 agent, the match is tagged on the Auto-Match page and is not emailed as an alert.",
     ],
     nearbyWrongAreaPoints: NEARBY_WRONG_AREA_POINTS,

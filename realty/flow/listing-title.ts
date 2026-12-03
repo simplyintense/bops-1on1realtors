@@ -25,7 +25,7 @@ const BED_RE = /\b\d+\s*-?\s*(?:br|bd|bed|beds|bedroom|bedrooms)\b/gi;
 const BATH_RE = /\b\d+(?:\.\d+)?\s*-?\s*(?:ba|bath|baths|bathroom|bathrooms)\b/gi;
 const BEDWORD_RE = /\bbedrooms?\b/gi;
 const PRICE_RE = /(?:TT|US)?\$\s*[\d.,]+\s*[mk]?/gi;
-const TYPE_SRC = String.raw`\b(?:apartments?|apts?|flats?|town\s?houses?|houses?|condos?|condominiums?|villas?|land|commercial|offices?)\b`;
+const TYPE_SRC = String.raw`\b(?:apartments?|apts?|flats?|penthouses?|town\s?houses?|houses?|condos?|condominiums?|villas?|land|commercial|offices?)\b`;
 const TYPE_RE = new RegExp(TYPE_SRC, "gi");
 const BEDS_IN_TITLE_RE = /\b(\d{1,2})\s*-?\s*(?:br|bd|bed|beds|bedroom|bedrooms)\b/i;
 /** Small words kept lower-case inside a title in capitals ("WEST INDIES OF TOBAGO" → "West Indies of Tobago"). */
@@ -51,7 +51,7 @@ export function listingTypeWord(title: string, kind?: string | null): string | n
 
 function canonicalType(word: string): string {
   const w = word.toLowerCase().replace(/\s+/g, "");
-  if (w.startsWith("apart") || w.startsWith("flat") || w.startsWith("apt")) return "apartment";
+  if (w.startsWith("apart") || w.startsWith("flat") || w.startsWith("apt") || w.startsWith("penthouse")) return "apartment";
   if (w.startsWith("townhouse")) return "townhouse";
   if (w.startsWith("house")) return "house";
   if (w.startsWith("condo")) return "condo";

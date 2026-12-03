@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crmSourceFromEnv, listingTitleUnavailable, LiveCrmSource, statusOf } from "../flow/live-crm.ts";
+import { crmSourceFromEnv, listingTitleUnavailable, listingTypeOfDeal, LiveCrmSource, statusOf } from "../flow/live-crm.ts";
 import { missingListingFields } from "../flow/listing-audit.ts";
 import { chooseAgent } from "../flow/route.ts";
 import { FixtureCrm } from "../flow/source.ts";
@@ -44,6 +44,7 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
       property_type: "Apartment", bedrooms: 2, bathrooms: 2, square_feet: 1100, lot_size: null,
       features: "Parking, AC, water tank", url: "https://example.com/p/101", google_maps_url: null,
       neighborhood: "Woodbrook", hoa_fees: 500, property_taxes: null, status: "Available",
+      style: "apartment-townhouse", usage: "residential",
     },
     {
       id: 102, title: "Sparse listing", price: null, currency: "USD", listing_type: "sale",
@@ -67,6 +68,11 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
     { property_id: 102, agent_id: 7 },
     { property_id: 101, agent_id: 8 }, // second link: the first one wins
   ],
+  listing_features: [
+    { property_id: 101, feature_code: "pool" },
+    { property_id: 101, feature_code: "gym" },
+    { property_id: 103, feature_code: "parking_spaces" },
+  ],
   images: [{ property_id: 101 }, { property_id: 101 }, { property_id: 101 }, { property_id: 103 }],
   locations: [{ property_id: 103, address: "Lot 4, Arima Old Rd", google_maps_url: "https://maps.example.com/103" }],
   property_inquiries: [
@@ -80,7 +86,7 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
 
 type Call = { method: string; url: string; headers: Record<string, string> };
 
-function fakeCrm(opts: { refuse?: string[]; authStatus?: number } = {}) {
+function fakeCrm(opts: { refuse?: string[]; authStatus?: number; tables?: Record<string, Record<string, unknown>[]> } = {}) {
   const calls: Call[] = [];
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -95,7 +101,7 @@ function fakeCrm(opts: { refuse?: string[]; authStatus?: number } = {}) {
     if (!m || method !== "GET") return new Response("nope", { status: 405 });
     const table = m[1];
     if (opts.refuse?.includes(table)) return new Response("denied", { status: 403 });
-    let rows = TABLES[table] ?? [];
+    let rows = (opts.tables ?? TABLES)[table] ?? [];
     if (u.searchParams.get("deleted_at") === "is.null") rows = rows.filter((r) => r.deleted_at == null);
     const off = Number(u.searchParams.get("offset") ?? 0);
     const lim = Number(u.searchParams.get("limit") ?? 1000);
@@ -336,4 +342,58 @@ test("a title that says on hold, under offer, under contract, sold or rented is 
   assert.equal(listingTitleUnavailable("Four Bedroom, Renaissance For Sale - Currently Rented"), false);
   assert.equal(listingTitleUnavailable("Maravillas, Cupen Road, Maraval - For Rent"), false);
   assert.equal(listingTitleUnavailable("Tenanted two bed, Woodbrook - For Sale"), false);
+});
+
+test("the CRM's deal decides sale or rent when it is set; listing_type decides when it is not", async () => {
+  const restore = offline();
+  try {
+    const properties = TABLES.properties.map((r) => (r.id === 101 ? { ...r, deal: "buy" } : r.id === 102 ? { ...r, deal: "rent" } : r));
+    const { fetcher, calls } = fakeCrm({ tables: { ...TABLES, properties } });
+    const byId = new Map((await crmSourceFromEnv(ENV, fetcher).listings()).map((l) => [l.id, l]));
+    assert.equal(byId.get("101")!.listingType, "sale", "deal buy overrides for-rent");
+    assert.equal(byId.get("102")!.listingType, "rent", "deal rent overrides for-sale");
+    assert.equal(byId.get("103")!.listingType, "sale", "no deal: listing_type decides, as before");
+    assert.equal(listingTypeOfDeal("Buy"), "sale");
+    assert.equal(listingTypeOfDeal("rent"), "rent");
+    assert.equal(listingTypeOfDeal("lease"), null);
+    assert.equal(listingTypeOfDeal(null), null);
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+test("listing features come from listing_features (paged with the bundle); a listing with none has features null; style and usage are read", async () => {
+  const restore = offline();
+  try {
+    const { fetcher, calls } = fakeCrm();
+    const byId = new Map((await crmSourceFromEnv(ENV, fetcher).listings()).map((l) => [l.id, l]));
+    assert.deepEqual(byId.get("101")!.features, ["pool", "gym"]);
+    assert.deepEqual(byId.get("103")!.features, ["parking_spaces"]);
+    assert.equal(byId.get("102")!.features, null);
+    assert.equal(byId.get("101")!.style, "apartment-townhouse");
+    assert.equal(byId.get("101")!.usage, "residential");
+    assert.equal(byId.get("102")!.style, null);
+    const call = calls.find((c) => c.url.includes("/rest/v1/listing_features?"))!;
+    assert.ok(call, "listing_features is read");
+    assert.equal(new URL(call.url).searchParams.get("select"), "property_id,feature_code");
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+test("a refused listing_features table gives features null and the listings still load", async () => {
+  const restore = offline();
+  try {
+    const { fetcher, calls } = fakeCrm({ refuse: ["listing_features"] });
+    const src = crmSourceFromEnv(ENV, fetcher) as LiveCrmSource;
+    const listings = await src.listings();
+    assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
+    assert.ok(listings.every((l) => l.features === null));
+    assert.deepEqual([...src.missing], ["listing_features"]);
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
 });

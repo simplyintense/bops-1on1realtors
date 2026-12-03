@@ -137,8 +137,19 @@ test("score badge colours read STRONG and FAIR from the scoring module", () => {
   assert.match(theme, /\.rt-score-fair\s*\{[^}]*color:\s*#1c1917/s);
 });
 
+test("the guide describes features, style and deal", () => {
+  const g = howItScoresGuide();
+  const features = g.factors.find((f) => f.id === "features");
+  assert.ok(features?.optional && features.points === 6, "features is an optional factor, up to 6");
+  assert.match(features.detail, /adds 3 points \(up to 6\)/);
+  assert.match(features.detail, /takes 5 points off \(up to 10\)/);
+  assert.match(g.factors.find((f) => f.id === "kind")!.detail, /CRM style/);
+  assert.match(g.factors.find((f) => f.id === "saleRent")!.detail, /CRM deal/);
+  assert.equal(g.maxPoints, 100, "features is optional and not in the 100");
+});
+
 test("the guide and the page never name internal systems", () => {
-  const banned = /bops|periskope|\bfly\b|supabase|internal host/i;
+  const banned = /bops|periskope|\bfly\b|supabase|internal host|miles|\bgroups?\b|\bcc\b|\bbcc\b/i;
   const g = JSON.stringify(howItScoresGuide());
   assert.ok(!banned.test(g), g);
   for (const rel of ["../../app/realty/automatch/how-it-scores/page.tsx", "../../realty/flow/how-it-scores.ts"]) {

@@ -43,6 +43,12 @@ export type Listing = {
   lotSqft?: number | null;
   /** Utilities, parking, amenities. */
   amenities?: string[] | string | null;
+  /** The CRM's style (house, apartment-townhouse, land, office-building, office-space, warehouse, venue). Null or missing: unknown. */
+  style?: string | null;
+  /** The CRM's usage (residential, commercial, agricultural). Null or missing: unknown. */
+  usage?: string | null;
+  /** The CRM's feature codes (listing_features, e.g. pool, gym). Null when the listing names none, or the table can't be read. */
+  features?: string[] | null;
   furnishing?: string | null;
   /** True when the owner is willing to furnish or unfurnish (a rental flag, idea 5). */
   furnishingFlexible?: boolean;
