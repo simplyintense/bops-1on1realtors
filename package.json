@@ -27,6 +27,7 @@
     "realty:search-export": "node --experimental-strip-types --no-warnings realty/cli/search-export.ts",
     "realty:automatch": "node --experimental-strip-types --no-warnings realty/cli/automatch.ts",
     "realty:size-gate-dry-run": "node --experimental-strip-types --no-warnings realty/cli/size-gate-dry-run.ts",
+    "realty:automatch-alert-dry-run": "node --experimental-strip-types --no-warnings realty/cli/automatch-alert-dry-run.ts",
     "realty:discover": "node --experimental-strip-types --no-warnings --env-file-if-exists=.env.local realty/cli/periskope-discover.ts",
     "realty:kind-override": "node --experimental-strip-types --no-warnings realty/cli/kind-override.ts",
     "realty:area-teach": "node --experimental-strip-types --no-warnings realty/cli/area-teach.ts",

@@ -242,6 +242,7 @@ export function namedInListing(dir: PlaceDirectory, askArea: string, l: Pick<Lis
   return null;
 }
 
+// WARNING: flipping this changes which Auto-Match pairs exist. Run the alert dry run first (--snapshot before, --diff after): docs/1on1-realtors.md, "Before a flag flip or bulk re-tag".
 /** DESK_CONTROLLED_PLACES=1 (or true / on) turns place-tag matching on. Default off: the Desk matches exactly as before. */
 export function placesEnabled(env: Record<string, string | undefined>): boolean {
   return /^(1|true|on|yes)$/i.test((env.DESK_CONTROLLED_PLACES ?? "").trim());

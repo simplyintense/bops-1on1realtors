@@ -309,6 +309,7 @@ export function alertAllowlist(env: Env = {}): string[] {
   return parseAddressList(env[ALERT_ALLOWLIST_FLAG]);
 }
 
+// WARNING: before this flag (or any data flag, or a bulk CRM re-tag) is flipped, run the alert dry run: realty/cli/automatch-alert-dry-run.ts, --snapshot before, --diff after (docs/1on1-realtors.md, "Before a flag flip or bulk re-tag").
 export function alertEnabled(env: Env = {}): boolean {
   return flagOn(env[ALERT_ENABLED_FLAG]);
 }
