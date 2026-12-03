@@ -1,3 +1,4 @@
+import { PlaceDirectory, placesEnabled, primaryPlaceName, tagsByListing, type ListingPlaceRow, type PlaceAliasRow, type PlaceRow, type PlaceTag } from "./places.ts";
 import { Crm, crmEnv, type CrmClientDemand } from "../crm.ts";
 import type { Currency, Inquiry, ListingType } from "./engine.ts";
 import type { CrmSource, FlowAgent, Listing } from "./source.ts";
@@ -63,7 +64,7 @@ export function crmSourceFromEnv(env: Record<string, string | undefined> = runti
     if (fallback) return fallback();
     throw new Error("ONEON1_CRM_* isn't set (or isn't valid) and no fallback CRM source was given");
   }
-  return new LiveCrmSource(new Crm(e, fetcher));
+  return new LiveCrmSource(new Crm(e, fetcher), { places: placesEnabled(env) });
 }
 
 type Bundle = {
@@ -82,9 +83,24 @@ export class LiveCrmSource implements CrmSource {
   readonly missing = new Set<string>();
   private readonly lastError = new Map<string, unknown>();
 
-  constructor(crm: Crm, opts: { now?: () => number } = {}) {
+  /** DESK_CONTROLLED_PLACES: read the CRM's place list and listing tags with the properties (read only). */
+  private readonly places: boolean;
+  private directory: PlaceDirectory | null = null;
+
+  constructor(crm: Crm, opts: { now?: () => number; places?: boolean } = {}) {
     this.crm = crm;
     this.now = opts.now ?? Date.now;
+    this.places = !!opts.places;
+  }
+
+  /**
+   * The CRM's place list, read with the last bundle; null when the flag is off or the list couldn't be read (matching then uses
+   * the old area text only, as before).
+   */
+  async placeDirectory(): Promise<PlaceDirectory | null> {
+    if (!this.places) return null;
+    await this.bundle().catch(() => null);
+    return this.directory;
   }
 
   /** The buyers and tenants for the vendor matching, read only (Crm.clientDemand). Read per call, not cached. */
@@ -178,6 +194,9 @@ export class LiveCrmSource implements CrmSource {
     ]);
 
     const [props, links, images, locations] = [propsOrNull ?? [], linksOrNull ?? [], imagesOrNull ?? [], locationsOrNull ?? []];
+    // Controlled places (flag on): the list and each listing's tags. A refused or missing table is no tags, never a failed read.
+    const placeData = this.places ? await this.loadPlaces() : null;
+    this.directory = placeData?.directory ?? null;
     const agentOf = new Map<string, number>();
     for (const r of links) {
       const key = String(r.property_id);
@@ -198,6 +217,16 @@ export class LiveCrmSource implements CrmSource {
     for (const r of props) {
       const agentId = agentOf.get(String(r.id)) ?? 0;
       const l = toListing(r, agentId, photos.get(String(r.id)) ?? 0, loc.get(String(r.id)));
+      if (l && placeData) {
+        const tags = placeData.tags.get(l.id);
+        const primary = tags ? primaryPlaceName(placeData.directory, tags) : null;
+        if (tags?.length) l.placeTags = tags;
+        // The place list is the location source; the old text stays as legacyArea for taught pairs and is used when there are no tags.
+        if (primary && primary !== l.area) {
+          if (l.area) l.legacyArea = l.area;
+          l.area = primary;
+        }
+      }
       if (l) listings.push(l);
       if (!agentId) continue;
       const areas = agentAreas.get(agentId) ?? new Set<string>();
@@ -206,6 +235,20 @@ export class LiveCrmSource implements CrmSource {
       if (l) agentTypes.set(agentId, (agentTypes.get(agentId) ?? new Set<ListingType>()).add(l.listingType));
     }
     return { listings, byProperty: new Map(listings.map((l) => [l.id, l])), agentAreas, agentTypes };
+  }
+
+  private async loadPlaces(): Promise<{ directory: PlaceDirectory; tags: Map<string, PlaceTag[]> } | null> {
+    try {
+      const [places, aliases, tags] = await Promise.all([
+        this.crm.readAll("places", "id,slug,name,kind,umbrella_slug,parent_id,active"),
+        this.pages("place_aliases", "place_id,alias_norm", "alias_norm.asc"),
+        this.pages("listing_places", "property_id,place_id,is_primary,relation", "property_id.asc,place_id.asc"),
+      ]);
+      if (!places.length) return null;
+      return { directory: new PlaceDirectory(places as unknown as PlaceRow[], aliases as unknown as PlaceAliasRow[]), tags: tagsByListing(tags as unknown as ListingPlaceRow[]) };
+    } catch {
+      return null;
+    }
   }
 
   /** Like Crm.readAll, but with an explicit order for tables that may not have an id column. */

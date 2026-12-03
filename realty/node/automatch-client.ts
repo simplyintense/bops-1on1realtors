@@ -1,3 +1,5 @@
+import type { PlaceDirectory } from "../flow/places.ts";
+import { aliasesOf } from "../flow/knowledge.ts";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { areaKey, CachedAreaResolver, type AreaResolver, type ToolCaller } from "../flow/areas.ts";
@@ -134,10 +136,14 @@ export async function automatchClient(req: AutomatchClientRequest, env: Env, o: 
 
   // CRM: read only when asked for. A failed read is a 503 when it's the only source, else a warning and no CRM matches.
   let crmListings: Listing[] | null = null;
+  let crmPlaces: PlaceDirectory | null = null;
   if (wantCrm) {
     try {
       const state: CrmListingsState = await (o.seam ?? crmSeamFromEnv(env, o.fetcher)).listings();
-      if (state.status === "ok") crmListings = state.listings;
+      if (state.status === "ok") {
+        crmListings = state.listings;
+        crmPlaces = state.places ?? null;
+      }
     } catch {
       crmListings = null;
     }
@@ -152,7 +158,7 @@ export async function automatchClient(req: AutomatchClientRequest, env: Env, o: 
   let matches: ReturnType<typeof matchOf>[] = [];
   let totalCandidates = 0;
   if (crmListings !== null && scoring) {
-    const { eligible, ranked } = await scoreAgainst(asks, crmListings, brief, request, scoring, now);
+    const { eligible, ranked } = await scoreAgainst(asks, crmListings, brief, request, { ...scoring, places: placesWithTaught(crmPlaces, root) }, now);
     totalCandidates = eligible.length;
     placeNames.push(...eligible.map((l) => placeWithoutRegion(l.area)));
     matches = ranked.slice(0, brief.limit).map(matchOf);
@@ -247,7 +253,17 @@ function asksOf(brief: Brief, now: Date): AutomatchAsk[] {
 }
 
 /** The area resolver and the knowledge index, shared by the CRM and the WhatsApp scoring. */
-export type ScoringContext = { areas: AreaResolver; knowledge: AreaKnowledgeIndex | null };
+export type ScoringContext = { areas: AreaResolver; knowledge: AreaKnowledgeIndex | null; places?: PlaceDirectory | null };
+
+/** The CRM's place list plus the Desk's taught names as aliases; null when there's no list (flag off). */
+export function placesWithTaught(places: PlaceDirectory | null, root: string): PlaceDirectory | null {
+  if (!places) return null;
+  try {
+    return places.withTaughtAliases(aliasesOf(withSearchStore(root, (store) => store.knownTerms())));
+  } catch {
+    return places;
+  }
+}
 
 export function scoringContext(o: Pick<AutomatchClientOpts, "areas" | "knowledge" | "fetcher">, env: Env, root: string): ScoringContext {
   const areas = o.areas ?? new CachedAreaResolver(areasFromEnv(new AreaStore(join(dirname(root), "areas")), env, o.fetcher));
@@ -268,7 +284,7 @@ async function scoreAgainst(
   now: Date,
 ): Promise<{ eligible: Listing[]; ranked: AutomatchPair[] }> {
   const eligible = listings.filter((l) => l.status === "active" && fitsOurListing(request, l) && (brief.bathsMin == null || !(l.baths > 0 && l.baths < brief.bathsMin)));
-  const pairs = await automatchPairs(asks, eligible, ctx.areas, now, ctx.knowledge);
+  const pairs = await automatchPairs(asks, eligible, ctx.areas, now, ctx.knowledge, ctx.places ?? null);
   // Best first, so the first pair of each listing is its best score across the locations.
   const best = new Map<string, AutomatchPair>();
   for (const p of pairs) if (!best.has(p.listing.id)) best.set(p.listing.id, p);

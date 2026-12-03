@@ -1,3 +1,4 @@
+import { placesEnabled } from "../flow/places.ts";
 import { createHash } from "node:crypto";
 import { Crm, crmEnv } from "../crm.ts";
 import { liveCrmSeam, NOT_CONNECTED, type CrmSeam } from "../flow/crm-seam.ts";
@@ -18,8 +19,9 @@ export function sharedCrmSource(env: Env = runtimeEnv(), fetcher?: typeof fetch)
   if (!e) return null;
   // The key tells settings apart without keeping the password itself in it.
   const key = createHash("sha256").update(`${e.url}\n${e.email}\n${e.password}`).digest("hex");
-  if (fetcher) return new LiveCrmSource(new Crm(e, fetcher));
-  if (!shared || shared.key !== key) shared = { key, source: new LiveCrmSource(new Crm(e)) };
+  const places = placesEnabled(env);
+  if (fetcher) return new LiveCrmSource(new Crm(e, fetcher), { places });
+  if (!shared || shared.key !== `${key}|${places}`) shared = { key: `${key}|${places}`, source: new LiveCrmSource(new Crm(e), { places }) };
   return shared.source;
 }
 
