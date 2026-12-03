@@ -15,6 +15,11 @@ import type { Listing } from "./source.ts";
  *   other-island / international: never a match (International is its own region; Tobago never meets Trinidad)
  * A listing with no tags, or an ask the list doesn't know, is null: the existing text rules decide, as before.
  *
+ * The listing's own words beat a broader tag (namedInListing): when the asked place would be only "inside" the listing's tag (Moka ask,
+ * a listing tagged just Maraval) but the listing's title or address names the asked place, it is the same area (30), not nearby (15).
+ * The title or address names a place only as a place: not as part of a street ("Moka Road"), not as a landmark it is near ("near Moka",
+ * "off Moka", "close to Moka"), and not inside a longer name the list knows.
+ *
  * Portable: no node:*, no next, no bare process.
  */
 
@@ -134,7 +139,39 @@ export class PlaceDirectory {
   regionOf(p: PlaceRow): Region | null {
     return UMBRELLA_REGION[p.kind === "umbrella" ? p.slug : p.umbrella_slug] ?? null;
   }
+
+  /**
+   * True when `text` (a listing's title or address) names this place, by its name or any of its aliases. Names are read longest first
+   * and each word is read once, so a place inside a longer known name ("Maraval Gardens") is not the shorter one. A name used as a
+   * street ("Moka Road") or as a landmark the listing is near ("near Moka", "off Moka", "close to Moka") is not the place.
+   */
+  namedIn(p: PlaceRow, text: string | null | undefined): boolean {
+    const padded = ` ${normPlace(text)} `;
+    if (padded.trim() === "") return false;
+    const used = new Uint8Array(padded.length);
+    for (const k of this.norms) {
+      if (k.length < 4) continue;
+      const needle = ` ${k} `;
+      for (let at = padded.indexOf(needle); at !== -1; at = padded.indexOf(needle, at + 1)) {
+        const start = at + 1;
+        const end = start + k.length;
+        if (used.subarray(start, end).some(Boolean)) continue;
+        used.fill(1, start, end);
+        if (this.byNorm.get(k) !== p.id) continue;
+        const next = padded.slice(end + 1).split(" ", 1)[0];
+        const before = padded.slice(0, start - 1).trimEnd().split(" ");
+        if (STREET_WORDS.has(next) || NEAR_WORDS.has(before[before.length - 1])) continue;
+        return true;
+      }
+    }
+    return false;
+  }
 }
+
+/** A word after a name that makes it a street ("Moka Road"). Read after normPlace, so "st" is already "saint". */
+const STREET_WORDS = new Set(["road", "rd", "street", "avenue", "ave", "lane", "trace", "crescent", "way", "highway", "hwy", "terrace", "close", "boulevard", "blvd", "drive", "dr"]);
+/** A word before a name that makes it a landmark the listing is near, not where it is ("near Moka", "off Moka", "close to Moka"). */
+const NEAR_WORDS = new Set(["near", "nearby", "off", "opposite", "behind", "beside", "from", "to", "by"]);
 
 /** Each listing id's tags, from listing_places rows. */
 export function tagsByListing(rows: readonly ListingPlaceRow[]): Map<string, PlaceTag[]> {
@@ -193,6 +230,18 @@ export function primaryPlaceName(dir: PlaceDirectory, tags: readonly PlaceTag[] 
   if (!tags?.length) return null;
   const t = tags.find((x) => x.isPrimary) ?? tags.find((x) => x.relation === "exact");
   return t ? (dir.get(t.placeId)?.name ?? null) : null;
+}
+
+/**
+ * The asked place, when the listing's title or address names it (and where). Only a specific place counts, never an umbrella. null
+ * when the ask is not a place on the list or neither the title nor the address names it. Pure.
+ */
+export function namedInListing(dir: PlaceDirectory, askArea: string, l: Pick<Listing, "title" | "address">): { place: PlaceRow; where: "title" | "address" } | null {
+  const ask = dir.resolve(askArea);
+  if (!ask || ask.kind !== "place") return null;
+  if (dir.namedIn(ask, l.title)) return { place: ask, where: "title" };
+  if (dir.namedIn(ask, l.address)) return { place: ask, where: "address" };
+  return null;
 }
 
 /** DESK_CONTROLLED_PLACES=1 (or true / on) turns place-tag matching on. Default off: the Desk matches exactly as before. */

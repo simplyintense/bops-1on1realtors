@@ -6,7 +6,7 @@ import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
-import { PARENT_TAG_AREA, placeAreaRelation, type PlaceDirectory } from "./places.ts";
+import { PARENT_TAG_AREA, namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
 import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
@@ -329,11 +329,14 @@ export async function automatchPairs(
       const relOld = l.legacyArea && places ? ourAreaRelation(ctx, { ...l, area: l.legacyArea }) : null;
       const rel = relNow?.tier === "same-area" || !relOld ? relNow : relOld?.tier === "same-area" || !relNow ? relOld : relNow;
       // Inside (Moka ask, Maraval-only listing) is nearby; when the old rules already call it a neighbour, their reason (drive time) is kept.
-      const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour";
+      // The listing's own title or address naming the asked place beats a broader tag (Moka ask, a listing tagged only Maraval): same area, 30.
+      const named = byTag?.kind === "inside" ? namedInListing(places!, area, l) : null;
+      const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour" && !named;
       if (byTag && byTag.kind !== "outside" && !keepOld) {
         if (byTag.kind === "never") continue;
         const label = ask.areaGuess ? null : ask.area;
-        const tagged = byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
+        const tagged = named ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: `Same area (${label ? `${label}, ` : ""}named in the listing's ${named.where})` } }
+          : byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
           : byTag.kind === "parent-tag" ? { areaRelation: "same" as const, area: { points: PARENT_TAG_AREA, text: `In ${byTag.place.name} (listed in ${l.area || byTag.via.name})` } }
           : byTag.kind === "inside" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${byTag.place.name} is in ${byTag.via.name}` } }
           : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})` } };
