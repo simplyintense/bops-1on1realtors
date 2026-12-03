@@ -3,7 +3,8 @@ import { scrubMailError, type AutoMatchAlert } from "../flow/automatch-alert.ts"
 
 /**
  * Resend HTTP transport for Auto-Match Alert. POST https://api.resend.com/emails with fetch, no extra dependency.
- * The API key is read from RESEND_API_KEY and is never logged. Callers pass a fake key in tests.
+ * The API key is read from RESEND_API_KEY and is never logged. Callers pass a fake key in tests. Reading received mail
+ * (fetchReceivedEmail) prefers RESEND_RECEIVING_API_KEY.
  */
 
 export const RESEND_EMAILS_URL = "https://api.resend.com/emails";
@@ -33,6 +34,45 @@ export function resendApiKey(env: Env = {}): string | null {
 
 export function hasResendKey(env: Env = {}): boolean {
   return resendApiKey(env) != null;
+}
+
+/** Reading received mail needs a key that allows it. A send-only key gets 401 restricted_api_key on this GET. */
+export const RESEND_RECEIVING_API_KEY_FLAG = "RESEND_RECEIVING_API_KEY";
+export const RESEND_RECEIVING_URL = "https://api.resend.com/emails/receiving";
+/** Resend returns 403 without a User-Agent. */
+export const RESEND_USER_AGENT = "bop-1on1realtors/alert-reply";
+
+/** RESEND_RECEIVING_API_KEY if set, else RESEND_API_KEY. Never log the return value. */
+export function receivingApiKey(env: Env = {}): string | null {
+  return (env[RESEND_RECEIVING_API_KEY_FLAG] ?? "").trim() || resendApiKey(env);
+}
+
+export type ReceivedBody = { ok: true; text: string; html: string } | { ok: false; status: number | null; error: string };
+
+/**
+ * GET the body of one received email (the webhook carries metadata only). Any failure is ok:false, so the caller can answer
+ * 503 and Resend retries. The body and the key are never logged or put in the error.
+ */
+export async function fetchReceivedEmail(emailId: string, o: { env?: Env; fetch?: SendFetch } = {}): Promise<ReceivedBody> {
+  const key = receivingApiKey(o.env ?? {});
+  if (!key) return { ok: false, status: null, error: "No receiving API key is set." };
+  let res: Response;
+  try {
+    res = await (o.fetch ?? fetch)(`${RESEND_RECEIVING_URL}/${encodeURIComponent(emailId)}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/json", "User-Agent": RESEND_USER_AGENT },
+    });
+  } catch (e) {
+    return { ok: false, status: null, error: scrubMailError((e as Error).message ?? String(e)) };
+  }
+  const raw = await res.text();
+  const parsed = parseJson(raw) as { text?: unknown; html?: unknown; message?: unknown; name?: unknown; error?: unknown } | null;
+  if (!res.ok) return { ok: false, status: res.status, error: scrubMailError(errorMessage(parsed, raw, res.status)) };
+  return {
+    ok: true,
+    text: typeof parsed?.text === "string" ? parsed.text : "",
+    html: typeof parsed?.html === "string" ? parsed.html : "",
+  };
 }
 
 export type SendFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

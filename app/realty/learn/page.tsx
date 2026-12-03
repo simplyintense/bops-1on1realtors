@@ -8,7 +8,10 @@ import { agentFeedbackSummary } from "@/realty/flow/agent-feedback.ts";
 import { FLAG_REASON_LABELS, FLAG_SOURCE_LABELS } from "@/realty/flow/flag-match.ts";
 import { REASON_LABEL, scrubPhones } from "@/realty/flow/match-status.ts";
 import { pendingReasonReviews } from "@/realty/node/reason-review.ts";
+import { pendingAlertReplyReviews } from "@/realty/node/alert-reply-review.ts";
+import { alertReplyHintLabel } from "@/realty/flow/alert-reply-review.ts";
 import { ReasonReviewActions } from "./reason-review-actions";
+import { AlertReplyReviewActions } from "./alert-reply-review-actions";
 import { highlightParts, queueLine } from "@/realty/flow/learn-view.ts";
 import { placeQuestionText, type TeachQuestionKind } from "@/realty/flow/teach-questions.ts";
 import { guessForName, questionsOfQueueItem, unknownPlacesOf } from "@/realty/node/learn-actions.ts";
@@ -59,6 +62,7 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
   const questions = listOpenQuestions(root);
   const told = deskAdmin ? agentFeedbackSummary(new PeriskopeStore(periskopeRoot()).matchStatuses()) : null;
   const pending = deskAdmin ? pendingReasonReviews(root) : [];
+  const replies = deskAdmin ? pendingAlertReplyReviews(root) : [];
   const pastRows: PastRow[] = past.map((t) => ({
     ...t,
     when: t.taughtAt ? dateAst(t.taughtAt) : "",
@@ -264,6 +268,38 @@ export default async function LearnPage({ searchParams }: { searchParams: Promis
                 <ReasonReviewActions id={item.id} />
               </li>
             ))}
+          </ol>
+        </section>
+      ) : null}
+
+      {deskAdmin ? (
+        <section>
+          <h2 className="mt-12 text-xl font-semibold">Agent replies to review</h2>
+          <p className="rt-muted mt-2 text-sm">
+            Replies agents sent to an Auto-Match alert, waiting for an owner. Approve marks the reply reviewed here. It does not set
+            a match status, change how matches are scored, or teach anything. Dismiss drops it from this list. Times are AST.
+          </p>
+          {replies.length === 0 ? <p className="rt-muted mt-3">Nothing waiting.</p> : null}
+          <ol className="mt-4 grid gap-3">
+            {replies.map((item) => {
+              const hint = alertReplyHintLabel(item.hint);
+              return (
+                <li key={item.id} className="rt-card grid gap-1 p-4 text-sm">
+                  <p>
+                    <span className="font-medium">{item.from ?? "Unknown sender"}</span>
+                    {item.subject ? ` · ${scrubPhones(item.subject)}` : ""}
+                  </p>
+                  {hint ? <p className="rt-muted text-xs">Outcome read from the reply: {hint} (a hint only)</p> : null}
+                  {!item.listingKey ? <p className="rt-muted text-xs">Not matched to a sent alert</p> : null}
+                  {item.context.listingTitle ? <p className="rt-muted text-xs">Listing: {item.context.listingTitle}</p> : null}
+                  {item.context.requestLine ? <p className="rt-muted text-xs">Request: {item.context.requestLine}</p> : null}
+                  {item.context.listingArea ? <p className="rt-muted text-xs">Listing in {item.context.listingArea}</p> : null}
+                  {item.note ? <p className="whitespace-pre-wrap">{scrubPhones(item.note)}</p> : null}
+                  <p className="rt-muted text-xs">{dateAst(item.at)}</p>
+                  <AlertReplyReviewActions id={item.id} />
+                </li>
+              );
+            })}
           </ol>
         </section>
       ) : null}
