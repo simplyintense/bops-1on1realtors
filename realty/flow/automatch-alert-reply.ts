@@ -26,7 +26,7 @@ export const ALERT_REPLY_DNS_REQUIRED = {
   name: "reply.1on1realtors.com",
   priority: 10,
   value: "inbound.resend.com",
-  note: "Add this MX on the reply subdomain only. Do not enable Resend receiving, or change MX, on 1on1realtors.com itself (Google Workspace uses that). After the record is live, add reply.1on1realtors.com as a receiving domain in Resend, point the Resend inbound webhook at https://bop.1on1realtors.com/api/realty/automatch-alert-reply, set AUTOMATCH_ALERT_REPLY_SECRET, then AUTOMATCH_ALERT_REPLY_ENABLED=1.",
+  note: "Add this MX on the reply subdomain only. Do not enable Resend receiving, or change MX, on 1on1realtors.com itself (Google Workspace uses that). After the record is live, add reply.1on1realtors.com as a receiving domain in Resend, point the Resend inbound webhook at https://bop.1on1realtors.com/api/realty/automatch-alert-reply, set AUTOMATCH_ALERT_REPLY_SECRET and RESEND_RECEIVING_API_KEY (a key that can read received mail; the webhook carries no body), then AUTOMATCH_ALERT_REPLY_ENABLED=1.",
 } as const;
 
 export function alertReplyEnabled(env: Env = {}): boolean {
@@ -82,7 +82,7 @@ const STATUS_PHRASES: readonly { status: MatchStatus; pattern: RegExp }[] = [
   { status: "already-in-touch", pattern: /\balready\s+in\s+touch\b|\balready\s+speaking\b|\balready\s+working\s+with\s+(?:the\s+)?client\b/i },
   { status: "contacted", pattern: /\bcontacted\b|\bi\s+(?:called|texted|messaged|reached\s+out)\b|\breached\s+out\b/i },
   { status: "closed", pattern: /\bclosed\b|\bdeal\s+closed\b|\bagreed\s+to\s+(?:buy|rent|lease)\b/i },
-  { status: "not-a-fit", pattern: /\bnot\s+a\s+fit\b|\bno\s+fit\b|\bdoesn'?t\s+fit\b|\bnot\s+interested\b|\bwrong\s+(?:area|type|size|budget)\b|\bunavailable\b|\bunreachable\b|\banother\s+(?:1\s*on\s*1|agent)\b/i },
+  { status: "not-a-fit", pattern: /\bnot\s+(?:a\s+)?(?:good\s+)?fit\b|\bno\s+fit\b|\bdoesn'?t\s+fit\b|\bnot\s+interested\b|\bwrong\s+(?:area|type|size|budget)\b|\bunavailable\b|\bunreachable\b|\banother\s+(?:1\s*on\s*1|agent)\b/i },
 ];
 
 const REASON_PHRASES: readonly { reason: FeedbackReason; pattern: RegExp }[] = [
@@ -111,6 +111,20 @@ function firstLine(text: string): string {
 function stripQuote(text: string): string {
   const cut = text.search(/\n(?:on .+wrote:|>{1,2} |from: .+)/i);
   return (cut >= 0 ? text.slice(0, cut) : text).trim();
+}
+
+/**
+ * The agent's own words from the reply body (the quoted thread after "On … wrote:" is dropped). When the body has none,
+ * the subject's own words (after "Re:", and not the alert's own subject). Empty when neither has any.
+ */
+export function agentWordsOf(body: string, subject = ""): string {
+  return stripQuote(body.replace(/\r/g, "")) || agentSubjectOf(subject);
+}
+
+/** The subject without reply prefixes ("Re:", "Fwd:"). Empty for the alert's own subject, which is not the agent's words. */
+export function agentSubjectOf(subject: string): string {
+  const bare = subject.replace(/^\s*(?:(?:re|fwd?|aw)\s*:\s*)+/i, "").trim();
+  return /auto-match alert/i.test(bare) ? "" : bare;
 }
 
 /**
