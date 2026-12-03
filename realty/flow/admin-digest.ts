@@ -174,17 +174,17 @@ export function digestRows<T extends LeadInput>(rows: readonly T[], statuses: re
 const isStrongRow = (r: LeadInput): boolean => bandOf(r.score) === "strong";
 
 /** Request/listing keys that folded under a kept digest row, so they can be recorded as suppressed rather than emailed later. */
-export function foldedAlertSiblings<T extends LeadInput>(rows: readonly T[], kept: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): { requestId: string; listingKey: string }[] {
+export function foldedAlertSiblings<T extends LeadInput>(rows: readonly T[], kept: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): { requestId: string; listingKey: string; listingId?: string }[] {
   const keepKeys = new Set(kept.map((r) => `${r.ask.postId}|${r.listingKey}`));
   const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
-  const out: { requestId: string; listingKey: string }[] = [];
+  const out: { requestId: string; listingKey: string; listingId?: string }[] = [];
   for (const r of rows) {
     if (!include(r) || !r.ask.postId) continue;
     const key = `${r.ask.postId}|${r.listingKey}`;
     if (keepKeys.has(key) || actioned.has(key)) continue;
     const ident = identityOfLead(r);
     if (kept.some((k) => k.listingKey === r.listingKey && sameDemandIdentity(identityOfLead(k), ident))) {
-      out.push({ requestId: r.ask.postId, listingKey: r.listingKey });
+      out.push({ requestId: r.ask.postId, listingKey: r.listingKey, ...(r.listing.id ? { listingId: r.listing.id } : {}) });
     }
   }
   return out;

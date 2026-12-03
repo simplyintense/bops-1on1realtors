@@ -4,6 +4,7 @@ import {
   AREA_IN_REGION,
   FAIR,
   BASE_POINTS,
+  REGION_ONLY_SCORE_CAP,
   KIND_MISMATCH_PENALTY,
   LOT_BAND,
   LOT_WEIGHT,
@@ -107,7 +108,7 @@ export function scoreFactors(): ScoreFactor[] {
       id: "area",
       label: "Area",
       points: WEIGHT.area,
-      detail: `Same named place: ${pointsWord(WEIGHT.area)}. A region named as the area (for example “North West”): ${pointsWord(AREA_IN_REGION)}. Nearby: ${pointsWord(nearbyPoints)}. Area not checked: 0.`,
+      detail: `Same named place: ${pointsWord(WEIGHT.area)}. A region named as the area (for example “North West”): ${pointsWord(AREA_IN_REGION)}, and such a request cannot reach a strong match (it is capped at ${REGION_ONLY_SCORE_CAP}). Nearby, including a place inside the place asked for (a listing in Maraval for a Port of Spain request): ${pointsWord(nearbyPoints)}. Area not checked: 0.`,
     },
     {
       id: "price",

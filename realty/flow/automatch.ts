@@ -6,7 +6,7 @@ import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
-import { PARENT_TAG_AREA, namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
+import { namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
 import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
@@ -23,8 +23,9 @@ import type { SizeHold } from "./size-gate.ts";
  *   price 25    the listing at or under the budget is full (a range: anywhere from its floor to its ceiling); linear down to 0 at 20%
  *               past the edge (PRICE_BAND); a missing price or budget is 0, and a floor with no ceiling is an unknown budget (0)
  *   area 30     same area 30, a region asked for by name ("North West") 20, nearby 15. With DESK_CONTROLLED_PLACES on and a tagged
- *               listing (places.ts): exact place tag 30, the asked place as a parent tag (Maraval ask, Moka listing) 25, the asked
- *               place inside the listing's place (Moka ask, Maraval-only listing) nearby 15, an umbrella ask in its region 20
+ *               listing (places.ts): exact place tag 30, the asked place as a parent tag (Maraval ask, Moka listing) nearby 15, the
+ *               asked place inside the listing's place (Moka ask, Maraval-only listing) nearby 15, an umbrella ask in its region 20
+ *               (and a region-only ask is capped below strong, REGION_ONLY_SCORE_CAP)
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
@@ -75,6 +76,8 @@ export const KIND_MISMATCH_PENALTY = 30;
 export const REPOST_BUDGET_TOLERANCE = 0.15;
 /** A region-level ask's area points when the listing is in the region (a named place gets WEIGHT.area). */
 export const AREA_IN_REGION = 20;
+/** A region-only ask (its area is an umbrella, not a place) can't reach a strong match: its score is capped here. Kept in penalty.cap. */
+export const REGION_ONLY_SCORE_CAP = STRONG - 1;
 const DAY_MS = 86_400_000;
 /** Recency by the ask's age in whole days: [the most days in the tier, its points]. Over the last tier is 0. */
 export const RECENCY_TIERS: readonly (readonly [number, number])[] = [
@@ -130,7 +133,8 @@ export type AreaRelation = "same" | "nearby";
 /** `lot` is present only when the ask and the listing both gave a lot size; absent means "not compared", not 0. */
 export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number };
 /**
- * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it, so
+ * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it (furnishing,
+ * or a region-only ask's REGION_ONLY_SCORE_CAP; a region-only pair can have points 0 here), so
  * reapplyPenalties can put them back after the agents' feedback rescored a pair from its parts. Absent when there was none.
  */
 export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null } };
@@ -184,7 +188,7 @@ export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): 
  * listing's area against the ask's (null when it isn't checked: no points for area then). `driveMinutes` is the taught drive
  * time to a nearby listing's area, when there is one. Pure.
  */
-export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null; area?: { points: number; text: string } }): Scored {
+export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null; area?: { points: number; text: string; region?: boolean } }): Scored {
   const cur = ask.currency;
   const askCategory = categoryOfRequest(ask.type, ask.beds);
 
@@ -213,8 +217,10 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   let area: { points: number; text: string };
   // A region asked for by name is less than a place: the listing is somewhere in it, not in the place the ask named.
   const areaLabel = ask.areaGuess ? null : ask.area;
+  // The "In region" path: the ask is a region, and the pair's area is the region's (by name here, or by the tagged region path).
+  const inRegion = o.area ? o.area.region === true : o.areaRelation === "same" && parseRegion(ask.area) != null;
   if (o.area) area = o.area;
-  else if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
+  else if (inRegion) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
   else if (o.areaRelation === "same") area = { points: WEIGHT.area, text: areaLabel ? `Same area (${areaLabel})` : "Same area" };
   else if (o.areaRelation === "nearby") area = { points: WEIGHT.area / 2, text: nearbyDriveLabel(l.area || "a neighbour", o.driveMinutes ?? null) };
   else area = { points: 0, text: "area not checked" };
@@ -258,13 +264,19 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
     score = FURNISHING_MISMATCH_SCORE_CAP;
     bits.push("furnishing mismatch cannot reach a strong match");
   }
+  if (inRegion && score > REGION_ONLY_SCORE_CAP) {
+    score = REGION_ONLY_SCORE_CAP;
+    bits.push("region only, cannot reach a strong match");
+  }
   const reason = bits.filter((s): s is string => s != null).join(", ");
   const penaltyPoints = furnish.points + kindPenalty.points;
+  const caps = [furnish.points > 0 ? FURNISHING_MISMATCH_SCORE_CAP : null, inRegion ? REGION_ONLY_SCORE_CAP : null].filter((c): c is number => c != null);
+  const cap = caps.length ? Math.min(...caps) : null;
   return {
     score,
     reason,
     parts,
-    ...(penaltyPoints > 0 ? { penalty: { points: penaltyPoints, cap: furnish.points > 0 ? FURNISHING_MISMATCH_SCORE_CAP : null } } : {}),
+    ...(penaltyPoints > 0 || cap != null ? { penalty: { points: penaltyPoints, cap } } : {}),
   };
 }
 
@@ -385,16 +397,18 @@ export async function automatchPairs(
       const rel = relNow?.tier === "same-area" || !relOld ? relNow : relOld?.tier === "same-area" || !relNow ? relOld : relNow;
       // Inside (Moka ask, Maraval-only listing) is nearby; when the old rules already call it a neighbour, their reason (drive time) is kept.
       // The listing's own title or address naming the asked place beats a broader tag (Moka ask, a listing tagged only Maraval): same area, 30.
+      // Only for "inside": a parent-tag pair (Port of Spain ask, Maraval listing) is a descendant expansion, so the text can't lift it to 30.
       const named = byTag?.kind === "inside" ? namedInListing(places!, area, l) : null;
       const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour" && !named;
       if (byTag && byTag.kind !== "outside" && !keepOld) {
         if (byTag.kind === "never") continue;
         const label = ask.areaGuess ? null : ask.area;
+        // A place reached only through the list's structure (its child or its parent tag) is nearby, never the same area.
         const tagged = named ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: `Same area (${label ? `${label}, ` : ""}named in the listing's ${named.where})` } }
           : byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
-          : byTag.kind === "parent-tag" ? { areaRelation: "same" as const, area: { points: PARENT_TAG_AREA, text: `In ${byTag.place.name} (listed in ${l.area || byTag.via.name})` } }
+          : byTag.kind === "parent-tag" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${l.area || byTag.via.name} is in ${byTag.place.name}` } }
           : byTag.kind === "inside" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${byTag.place.name} is in ${byTag.via.name}` } }
-          : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})` } };
+          : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})`, region: true } };
         out.push({ ...scorePair(ask, l, { areaRelation: tagged.areaRelation, now, area: tagged.area }), ask, listing: l, areaRelation: tagged.areaRelation });
         continue;
       }

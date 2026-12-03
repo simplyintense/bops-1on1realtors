@@ -321,6 +321,14 @@ test("a raw status of on hold, under offer or under contract is withdrawn; pendi
   assert.equal(statusOf("sold"), "sold");
 });
 
+test("an inactive, draft, archived, expired or hidden CRM status is withdrawn (unavailable), however it is written", () => {
+  for (const s of ["inactive", "Inactive", "draft", "archived", "expired", "hidden", "Off-Market"]) {
+    assert.equal(statusOf(s), "withdrawn", s);
+  }
+  assert.equal(statusOf("active"), "active");
+  assert.equal(statusOf(null), "active", "no status is active, as before");
+});
+
 test("a title that says on hold, under offer, under contract, sold or rented is unavailable; currently rented or tenanted is still for sale or rent", () => {
   assert.equal(listingTitleUnavailable("Spanish Villas, Cascade - For Sale (No. 23) Katherine's listing ON HOLD UNTIL MARCH 2027"), true);
   assert.equal(listingTitleUnavailable("61 Samaan Grove, Tobago - House For Sale (EXCLUSIVE LISTING) UNDER OFFER"), true);

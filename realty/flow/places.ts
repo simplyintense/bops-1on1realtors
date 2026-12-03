@@ -8,7 +8,8 @@ import type { Listing } from "./source.ts";
  *
  * Area relation of an ask to a listing, by tags (placeAreaRelation):
  *   exact       the listing is tagged exactly with the asked place (Moka ask, Moka listing)                 -> same area, 30
- *   parent-tag  the asked place is one of the listing's parent tags (Maraval ask, Moka listing)              -> same area, lower (PARENT_TAG_AREA)
+ *   parent-tag  the asked place is an ancestor of the listing's place, or one of its parent tags (Maraval ask, Moka listing)
+ *                                                                                                           -> nearby (15), not the same area
  *   inside      the asked place sits inside the listing's exact place (Moka ask, Maraval-only listing)         -> nearby (15)
  *   region      the ask is an umbrella and the listing is tagged in it ("South East" ask, Princes Town listing) -> region (20)
  *   outside     both are known and unrelated: left to the existing rules (taught, directory, coordinates)
@@ -38,9 +39,6 @@ export const UMBRELLA_REGION: Record<string, Region> = {
   tobago: "Tobago",
   international: "International",
 };
-
-/** A same-area match through a parent tag scores below an exact one (Miles). WEIGHT.area is 30. */
-export const PARENT_TAG_AREA = 25;
 
 /** The CRM's normPlace (src/lib/listingTaxonomy.ts): lower-case ascii words, st -> saint, mt -> mount. Kept identical so aliases match. */
 export function normPlace(s: string | null | undefined): string {

@@ -31,7 +31,7 @@ import type { StatusRow } from "../flow/match-status.ts";
 const NOW = new Date("2026-12-03T20:00:00.000Z");
 const FAKE_KEY = "re_test_fake_key_only";
 
-function row(o: { id?: string; listingKey?: string; score?: number; budget?: number | null; area?: string; beds?: number | null; bedsMax?: number | null; listingBeds?: number | null; relation?: "same" | "nearby"; areaGuess?: boolean; postedAt?: string; ourAgent?: boolean; agent?: string | null } = {}): SoftInput {
+function row(o: { id?: string; listingKey?: string; score?: number; budget?: number | null; area?: string; beds?: number | null; bedsMax?: number | null; listingBeds?: number | null; relation?: "same" | "nearby"; areaGuess?: boolean; postedAt?: string; ourAgent?: boolean; agent?: string | null; listingId?: string } = {}): SoftInput {
   const postedAt = o.postedAt ?? "2026-12-01T15:00:00.000Z";
   return {
     score: o.score ?? 60,
@@ -67,6 +67,7 @@ function row(o: { id?: string; listingKey?: string; score?: number; budget?: num
       area: "Maraval",
       beds: o.listingBeds === undefined ? 3 : o.listingBeds,
       type: "house",
+      ...(o.listingId ? { id: o.listingId } : {}),
     },
     agentEmail: o.agent === undefined ? "dana@1on1.example" : o.agent,
   };
@@ -181,6 +182,27 @@ test("dispatch: a pair already emailed as strong is not emailed softly too", () 
   assert.equal(plan.alreadyStrong.length, 1);
   const baseline: AlertSentRow[] = [{ ...strongSent[0], kind: "suppressed" }];
   assert.equal(planSoftDispatch(alerts, [], baseline, { live: true, preview: false }).send.length, 1, "a baseline-suppressed strong alert never emailed the agent");
+});
+
+test("dispatch: a softer record under the listing's url still handles the pair once its key is title:, by listing id", () => {
+  const live = { live: true, preview: false };
+  const { alerts } = buildSoftAutoMatchAlerts([row({ listingId: "1179", listingKey: "title:Sample House, Maraval|Our agency" })], OPTS);
+  assert.equal(alerts[0].listingId, "1179");
+  const sentUnderUrl: SoftSentRow[] = [{ requestId: alerts[0].requestId, listingKey: "url:https://1on1realtors.com/property/sample-house", listingId: "1179", at: NOW.toISOString(), kind: "sent" }];
+  assert.equal(planSoftDispatch(alerts, sentUnderUrl, [], live).send.length, 0, "the same listing and request: not emailed again");
+  assert.equal(planSoftDispatch(alerts, sentUnderUrl, [], live).skip.length, 1);
+  const otherListing = buildSoftAutoMatchAlerts([row({ listingId: "2222", listingKey: "title:Sample House, Maraval|Our agency" })], OPTS).alerts;
+  assert.equal(planSoftDispatch(otherListing, sentUnderUrl, [], live).send.length, 1, "another listing id is a new pair");
+  const noIdRecord: SoftSentRow[] = [{ requestId: alerts[0].requestId, listingKey: "url:https://1on1realtors.com/property/sample-house", at: NOW.toISOString(), kind: "sent" }];
+  assert.equal(planSoftDispatch(alerts, noIdRecord, [], live).send.length, 1, "a record with no listing id matches by its key only, as before");
+});
+
+test("dispatch: a pair already emailed as strong under its url key is not emailed softly under its title key (same listing id)", () => {
+  const { alerts } = buildSoftAutoMatchAlerts([row({ listingId: "1179", listingKey: "title:Sample House, Maraval|Our agency" })], OPTS);
+  const strongSent: AlertSentRow[] = [{ requestId: alerts[0].requestId, listingKey: "url:https://1on1realtors.com/property/sample-house", listingId: "1179", at: NOW.toISOString(), kind: "sent" }];
+  const plan = planSoftDispatch(alerts, [], strongSent, { live: true, preview: false });
+  assert.equal(plan.send.length, 0);
+  assert.equal(plan.alreadyStrong.length, 1);
 });
 
 test("dispatch: preview picks only what has no record, capped, and wins over live", () => {

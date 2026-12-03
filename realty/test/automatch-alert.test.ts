@@ -30,6 +30,7 @@ import {
   oneShotAgentStatus,
   planBaselineSend,
   planOneShotSend,
+  listingIdOfKey,
   requestAgeDays,
   MILES_FROM_NAME,
   OFFICE_TO,
@@ -687,6 +688,41 @@ test("a folded repost that becomes the representative is not emailed again for t
   // The same new post on a different listing is a new match, so it is still sent.
   const other = buildAutoMatchAlert(ROW({ foldedPostIds: [RID_NEW], listingKey: KEY_B, score: 82 }, { postId: RID_NEW }, { title: "GLENCOE FLAT", url: URL_B, area: "Glencoe", type: "apartment", beds: 2, price: 8000 }), BASE_OPTS);
   assert.equal(planAlertDispatch([other], sentOld, { enabled: true, sendExisting: false }).send.length, 1);
+});
+
+test("an alert is also keyed by the CRM listing id: a listing whose url goes (key flips to title:) is not emailed again to the same request", () => {
+  const sentUnderUrl = [{ requestId: RID_A, listingKey: KEY_A, listingId: "1179", at: NOW.toISOString(), kind: "sent" as const }];
+  const hidden = buildAutoMatchAlert(ROW({ listingKey: "title:THIRD URBAN|Our agency" }, {}, { id: "1179", url: null }), BASE_OPTS);
+  assert.equal(hidden.listingId, "1179");
+  assert.match(hidden.listingKey, /^title:/);
+  assert.equal(planAlertDispatch([hidden], sentUnderUrl, { enabled: true, sendExisting: false }).send.length, 0, "the sent record under the url key, same listing id, handles it");
+  assert.equal(planOneShotSend([hidden], sentUnderUrl).length, 0, "the one-shot send does not repeat it");
+  const suppressedUnderUrl = [{ ...sentUnderUrl[0], kind: "suppressed" as const }];
+  assert.equal(planAlertDispatch([hidden], suppressedUnderUrl, { enabled: true, sendExisting: false }).send.length, 0, "a suppressed record handles it too");
+  const otherListing = buildAutoMatchAlert(ROW({ listingKey: "title:THIRD URBAN|Our agency" }, {}, { id: "2222", url: null }), BASE_OPTS);
+  assert.equal(planAlertDispatch([otherListing], sentUnderUrl, { enabled: true, sendExisting: false }).send.length, 1, "another listing id is a new pair");
+  const otherRequest = buildAutoMatchAlert(ROW({ listingKey: "title:THIRD URBAN|Our agency" }, { postId: RID_B }, { id: "1179", url: null }), BASE_OPTS);
+  assert.equal(planAlertDispatch([otherRequest], sentUnderUrl, { enabled: true, sendExisting: false }).send.length, 1, "another request is a new pair");
+});
+
+test("a record with no listing id matches by listingKey only, exactly as before", () => {
+  const oldRow = [{ requestId: RID_A, listingKey: KEY_A, at: NOW.toISOString(), kind: "sent" as const }];
+  const flipped = buildAutoMatchAlert(ROW({ listingKey: "title:THIRD URBAN|Our agency" }, {}, { id: "1179", url: null }), BASE_OPTS);
+  assert.equal(planAlertDispatch([flipped], oldRow, { enabled: true, sendExisting: false }).send.length, 1, "no id on the record: a title key is a new key");
+  const same = buildAutoMatchAlert(ROW({}, {}, { id: "1179" }), BASE_OPTS);
+  assert.equal(planAlertDispatch([same], oldRow, { enabled: true, sendExisting: false }).send.length, 0, "the same key is still handled");
+});
+
+test("an older record with no listing id still matches by the CRM id at the end of its url key", () => {
+  assert.equal(listingIdOfKey("url:https://1on1realtors.com/property/allora-newtown-for-rent-1179"), "1179");
+  assert.equal(listingIdOfKey("url:https://1on1realtors.com/listing/1179"), "1179");
+  assert.equal(listingIdOfKey("url:https://1on1realtors.com/property/new"), undefined);
+  assert.equal(listingIdOfKey("title:ALLORA 1179|Our agency"), undefined);
+  const oldRow = [{ requestId: RID_A, listingKey: "url:https://1on1realtors.com/property/allora-newtown-for-rent-1179", at: NOW.toISOString(), kind: "sent" as const }];
+  const flipped = buildAutoMatchAlert(ROW({ listingKey: "title:ALLORA|Our agency" }, {}, { id: "1179", url: null }), BASE_OPTS);
+  assert.equal(planAlertDispatch([flipped], oldRow, { enabled: true, sendExisting: false }).send.length, 0, "the old url row for listing 1179 handles the title-keyed alert");
+  const other = buildAutoMatchAlert(ROW({ listingKey: "title:ALLORA|Our agency" }, {}, { id: "1180", url: null }), BASE_OPTS);
+  assert.equal(planAlertDispatch([other], oldRow, { enabled: true, sendExisting: false }).send.length, 1, "another listing id is still new");
 });
 
 test("the one-shot baseline plan emails only previously suppressed rows, and leaves new and already-sent matches alone", () => {

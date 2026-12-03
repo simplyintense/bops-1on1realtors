@@ -651,8 +651,10 @@ test("a floor with no ceiling is an unknown budget: no price points and 'no budg
 test("a region asked for by name is 20 area points for a listing in it; a named place is 30, and the reason says which", () => {
   const inRegion = scoreOf({ area: "North West" }, {});
   assert.equal(inRegion.parts.area, 20);
-  assert.equal(inRegion.score, 90);
+  assert.equal(inRegion.parts.price + inRegion.parts.beds + inRegion.parts.saleRent + inRegion.parts.kind + inRegion.parts.recency, 70, "every other part is full");
+  assert.equal(inRegion.score, 74, "a region-only ask is capped below strong (REGION_ONLY_SCORE_CAP), so 90 becomes 74");
   assert.match(inRegion.reason, /^In region \(North West\), /);
+  assert.match(inRegion.reason, /region only, cannot reach a strong match/);
   assert.equal(scoreOf({ area: "Westmoorings" }, {}).parts.area, 30);
   assert.match(scoreOf({ area: "Westmoorings" }, {}).reason, /^Same area \(Westmoorings\), /);
   assert.equal(scoreOf({ area: "Central locations" }, {}).parts.area, 30, "the Central group is a named group, not a region");

@@ -52,6 +52,8 @@ export type AutomatchRow = {
   sizeHold?: SizeHold;
   ask: AutomatchAskRow;
   listing: {
+    /** The CRM listing id (the alert records it, so a listing whose url comes or goes is still the same pair). */
+    id?: string;
     title: string;
     /** The listing's own page when the CRM gives an http(s) url (the same rule as the desk's matches), else null. */
     url: string | null;
@@ -237,6 +239,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
       originalText: d?.originalText ?? null,
     },
     listing: {
+      id: p.listing.id,
       title: p.listing.title || "Listing",
       url: /^https?:\/\//i.test(p.listing.url) ? p.listing.url : null,
       area: p.listing.area || null,

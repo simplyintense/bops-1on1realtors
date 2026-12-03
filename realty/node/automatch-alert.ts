@@ -12,6 +12,7 @@ import {
   alertKey,
   alertIdempotencyKey,
   alertOptsFromEnv,
+  listingIdPart,
   alertReplyTo,
   alertSendExisting,
   alertSendState,
@@ -110,7 +111,7 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const kept = digestRows(inputs, opts.statuses);
   const siblings = foldedAlertSiblings(inputs, kept, opts.statuses);
   const ourAgent = inputs.flatMap((r) =>
-    r.ourAgent && bandOf(r.score) === "strong" && r.ask.postId ? [{ requestId: r.ask.postId, listingKey: r.listingKey }] : [],
+    r.ourAgent && bandOf(r.score) === "strong" && r.ask.postId ? [{ requestId: r.ask.postId, listingKey: r.listingKey, ...listingIdPart(r.listing.id) }] : [],
   );
   const recordSuppressed: AlertSentRow[] = [...siblings, ...ourAgent].map((r) => ({ ...r, at: now.toISOString(), kind: "suppressed" as const }));
   const preview = softAlertPreview(env);
@@ -154,7 +155,7 @@ export async function syncAutoMatchAlerts(o: AutomatchOpts & { fetch?: SendFetch
   const store = new PeriskopeStore(root);
   const at = now.toISOString();
   const suppress: AlertSentRow[] = [
-    ...loaded.plan.suppress.map((a) => ({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "suppressed" as const })),
+    ...loaded.plan.suppress.map((a) => ({ requestId: a.requestId, listingKey: a.listingKey, ...listingIdPart(a.listingId), at, kind: "suppressed" as const })),
     ...loaded.recordSuppressed.map((r) => ({ ...r, at })),
   ];
   const added = store.recordAutomatchAlertSent(suppress);
@@ -186,7 +187,7 @@ export async function syncSoftAlerts(
     const r = await deliverAlerts(soft.plan.preview.map((a) => softPreviewOf(a, TEST_ALERT_TO)), {
       ...o,
       idempotencyKey: (a) => softIdempotencyKey(a.requestId, a.listingKey) + ":preview",
-      mark: (a, at) => o.store.markSoftAlert({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "preview" }),
+      mark: (a, at) => o.store.markSoftAlert({ requestId: a.requestId, listingKey: a.listingKey, ...listingIdPart(a.listingId), at, kind: "preview" }),
     });
     counts.previewed = r.sent;
     counts.failed = r.failed;
@@ -197,7 +198,7 @@ export async function syncSoftAlerts(
     const r = await deliverAlerts(soft.plan.send, {
       ...o,
       idempotencyKey: (a) => softIdempotencyKey(a.requestId, a.listingKey),
-      mark: (a, at) => o.store.markSoftAlert({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "sent" }),
+      mark: (a, at) => o.store.markSoftAlert({ requestId: a.requestId, listingKey: a.listingKey, ...listingIdPart(a.listingId), at, kind: "sent" }),
     });
     counts.sent = r.sent;
     counts.failed = r.failed;
@@ -364,7 +365,7 @@ export async function deliverAlerts(
     }
     if (result?.ok) {
       if (o.mark) o.mark(a, at);
-      else o.store.markAutomatchAlertSent({ requestId: a.requestId, listingKey: a.listingKey, at, kind: "sent" });
+      else o.store.markAutomatchAlertSent({ requestId: a.requestId, listingKey: a.listingKey, ...listingIdPart(a.listingId), at, kind: "sent" });
       sent += 1;
       results.push({ agent: a.toName, listingTitle: a.listingTitle, ageDays: a.ageDays, requestId: a.requestId, listingKey: a.listingKey, ok: true, id: result.id });
     } else {

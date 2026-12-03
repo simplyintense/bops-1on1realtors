@@ -387,7 +387,7 @@ export function listingTypeFromCrm(v: string | null): ListingType | null {
 export function statusOf(v: unknown): Listing["status"] {
   const s = (str(v) ?? "").toLowerCase().replace(/[-_\s]+/g, " ");
   if (["sold", "rented", "let"].includes(s)) return "sold";
-  if (["withdrawn", "unavailable", "off market", "on hold", "under offer", "under contract"].includes(s)) return "withdrawn";
+  if (["withdrawn", "unavailable", "off market", "on hold", "under offer", "under contract", "inactive", "draft", "archived", "expired", "hidden"].includes(s)) return "withdrawn";
   return "active";
 }
 
