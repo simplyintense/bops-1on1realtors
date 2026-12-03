@@ -35,6 +35,7 @@ import { hasResendKey, resendApiKey, resendInputOf, sendResendEmail, type SendFe
 import { replyToForAlert } from "./automatch-alert-reply.ts";
 import { digestRows, foldedAlertSiblings } from "../flow/admin-digest.ts";
 import { bandOf } from "../flow/automatch.ts";
+import { emailable } from "../flow/size-gate.ts";
 
 /**
  * Auto-Match Alert loader and live dispatcher (realty/flow/automatch-alert.ts builds each email;
@@ -70,7 +71,7 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const { result, agents } = await automatchRun({ ...o, env, root, now });
   const store = new PeriskopeStore(root);
   const opts = alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test });
-  const inputs = result.pairs.map((p) => asInput(p, agents));
+  const inputs = emailable(result.pairs).map((p) => asInput(p, agents));
   const alerts = buildAutoMatchAlerts(inputs, opts);
   for (const a of alerts) {
     const replyTo = replyToForAlert(a, env);
@@ -79,7 +80,7 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const sent = store.automatchAlertSentRows();
   const enabled = alertEnabled(env);
   const sendExisting = alertSendExisting(env);
-  const holdKeys = reviewKeysOf(resolveReviewSeeds(result.pairs, FIRST_REVIEW_SEEDS));
+  const holdKeys = reviewKeysOf(resolveReviewSeeds(emailable(result.pairs), FIRST_REVIEW_SEEDS));
   const plan = planAlertDispatch(alerts, sent, { enabled, sendExisting, holdKeys });
   const state = alertSendState(env);
   const hasTransport = hasResendKey(env);
@@ -340,9 +341,9 @@ export async function sendBaselineAutoMatchAlerts(
   const store = new PeriskopeStore(root);
   const sentRows = store.automatchAlertSentRows();
   const opts = { ...alertOptsFromEnv(env, now, { statuses: store.matchStatuses() }), oneShot: true };
-  const inputs = result.pairs.map((p) => asInput(p, agents));
+  const inputs = emailable(result.pairs).map((p) => asInput(p, agents));
   const inputByKey = new Map(inputs.map((r) => [`${r.ask.postId}|${r.listingKey}`, r]));
-  const resolved = resolveReviewSeeds(result.pairs, FIRST_REVIEW_SEEDS);
+  const resolved = resolveReviewSeeds(emailable(result.pairs), FIRST_REVIEW_SEEDS);
   const reviewKeys = reviewKeysOf(resolved);
   const skipped: OneShotSkipped[] = [];
   for (const r of resolved) {

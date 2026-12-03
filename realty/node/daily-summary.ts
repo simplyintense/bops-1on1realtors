@@ -23,6 +23,7 @@ import {
   type SummarySource,
 } from "../flow/daily-summary.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
+import { emailable } from "../flow/size-gate.ts";
 import type { SeamAgent } from "../flow/crm-seam.ts";
 
 /**
@@ -58,7 +59,7 @@ export async function loadDailySummary(o: AutomatchOpts & { test?: boolean } = {
   const { result, agents } = await automatchRun({ ...o, env, root, now });
   const store = new PeriskopeStore(root);
   const sent = store.automatchAlertSentRows();
-  const sources = sourcesOf(result.pairs, agents, officeEmail(env));
+  const sources = sourcesOf(emailable(result.pairs), agents, officeEmail(env));
   const items = enrichSummaryItems(sent, sources, now);
   const statuses = store.matchStatuses();
   return dailySummaryFromEnv(items, env, now, { test: o.test, statuses });
