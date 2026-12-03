@@ -12,6 +12,7 @@ import { placeKey, withTaught, type AreaTeachFile, type TaughtAreas } from "../f
 import { closestPlace, placeCandidates, placeSnippets, type PlaceCandidate, type PlaceGuess } from "../flow/place-guess.ts";
 import type { FlagInput, FlaggedMatch } from "../flow/flag-match.ts";
 import { looksLikeEmptyListingAsk, reparsePost, type KindOverride, type PostRecord } from "../flow/periskope.ts";
+import { findSizes } from "../flow/size.ts";
 import { dateAst } from "./group-posts.ts";
 import { resolveAreaKnowledge } from "./area-knowledge-store.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
@@ -43,7 +44,8 @@ export const CROSS_POST_DAYS = 3;
 export const ASK_CROSS_POST_DAYS = ASK_FOLD_DAYS;
 /** Token-set similarity at or above this counts as near-identical text. */
 const NEAR_IDENTICAL = 0.9;
-const SCHEMA_VERSION = "5";
+/** 6: the floor and lot size columns (flow/size.ts). A rebuild reads them from each post, or from its text when the post has none. */
+const SCHEMA_VERSION = "6";
 export const SEARCH_DB = "search.db";
 const DAY_MS = 86_400_000;
 /** Places are Trinidad and Tobago, which does not observe DST: AST is always UTC-4. */
@@ -129,6 +131,11 @@ export type SearchRow = {
   /** The most beds of a range (beds is the least); null for a single figure. */
   bedsMax?: number | null;
   baths: number | null;
+  /** Floor area and lot size the post states, canonical sq ft (flow/size.ts). A single figure is the min; "up to" is the max alone. null: none stated. */
+  floorSqftMin?: number | null;
+  floorSqftMax?: number | null;
+  lotSqftMin?: number | null;
+  lotSqftMax?: number | null;
   type: string | null;
   listingType: string | null;
   intent: string | null;
@@ -230,6 +237,10 @@ type Item = {
   /** The most beds of a range (beds is the least); null for a single figure. */
   bedsMax: number | null;
   baths: number | null;
+  floorSqftMin: number | null;
+  floorSqftMax: number | null;
+  lotSqftMin: number | null;
+  lotSqftMax: number | null;
   type: string | null;
   listingType: string | null;
   intent: string | null;
@@ -253,10 +264,30 @@ type Rec = Omit<Item, "messageId" | "groupName" | "promoted" | "sentAt"> & {
 const RECORD_COLS = [
   "id", "kind", "sender_phone", "sender_name", "firm", "category", "chat_id", "first_sent_at", "last_sent_at", "times_seen",
   "group_names", "message_ids", "area", "development", "price", "currency", "beds", "beds_max", "baths", "type", "listing_type", "intent",
-  "property_class", "notes", "original_text", "match_area",
+  "property_class", "notes", "original_text", "match_area", "floor_sqft_min", "floor_sqft_max", "lot_sqft_min", "lot_sqft_max",
 ] as const;
 
 const INDEXED = ["area", "development", "price", "beds", "type", "listing_type", "sender_phone", "first_sent_at", "last_sent_at"] as const;
+
+type SizeCols = Pick<Item, "floorSqftMin" | "floorSqftMax" | "lotSqftMin" | "lotSqftMax">;
+
+/**
+ * A row's floor and lot size. A size the post already holds is kept as it is; a kind it holds none of (a post stored before sizes
+ * were read, or one whose text had none) is read from the original text. Each kind fills only when empty: the stored figure is
+ * never replaced.
+ */
+function sizesOf(raw: SourceRow, text: string, type: string | null): SizeCols {
+  const stored = { floorMin: num(raw.floorSqftMin), floorMax: num(raw.floorSqftMax), lotMin: num(raw.lotSqftMin), lotMax: num(raw.lotSqftMax) };
+  const needFloor = stored.floorMin == null && stored.floorMax == null;
+  const needLot = stored.lotMin == null && stored.lotMax == null;
+  const read = text && (needFloor || needLot) ? findSizes(text, { type }) : { floor: null, lot: null };
+  return {
+    floorSqftMin: needFloor ? (read.floor?.min ?? null) : stored.floorMin,
+    floorSqftMax: needFloor ? (read.floor?.max ?? null) : stored.floorMax,
+    lotSqftMin: needLot ? (read.lot?.min ?? null) : stored.lotMin,
+    lotSqftMax: needLot ? (read.lot?.max ?? null) : stored.lotMax,
+  };
+}
 
 /**
  * Normalize one JSONL row. The file it came from sets the side; a row that can't be keyed or dated is skipped. Taught terms
@@ -275,6 +306,7 @@ function toItem(raw: SourceRow, side: Side, terms: readonly KnownTerm[], over?: 
   if (over?.listingType) row.listingType = over.listingType;
   const fields = applyKnownTerms(row, text, terms);
   const beds = num(raw.beds);
+  const sizes = sizesOf(raw, text, fields.type);
   if (over?.status === "ignored" || looksLikeEmptyListingAsk(text, { ...fields, price, beds })) return null;
   // A pending guess feeds the matcher only: the parsed area, the tab and the queue are the same with or without it.
   const matchArea = !fields.area && !fields.development && guessFor ? guessFor(text) : null;
@@ -302,6 +334,7 @@ function toItem(raw: SourceRow, side: Side, terms: readonly KnownTerm[], over?: 
     beds,
     bedsMax: num(raw.bedsMax),
     baths: num(raw.baths),
+    ...sizes,
     type: fields.type,
     listingType: fields.listingType,
     intent: str(raw.intent),
@@ -384,6 +417,9 @@ function dedupe(items: Item[]): Rec[] {
           beds: it.beds,
           bedsMax: it.bedsMax,
           baths: it.baths,
+          // A size the newer post doesn't state stays from the earlier one: a shortened repost doesn't lose it.
+          ...(it.floorSqftMin != null || it.floorSqftMax != null ? { floorSqftMin: it.floorSqftMin, floorSqftMax: it.floorSqftMax } : {}),
+          ...(it.lotSqftMin != null || it.lotSqftMax != null ? { lotSqftMin: it.lotSqftMin, lotSqftMax: it.lotSqftMax } : {}),
           type: it.type,
           listingType: it.listingType,
           intent: it.intent,
@@ -423,6 +459,10 @@ function dedupe(items: Item[]): Rec[] {
       beds: it.beds,
       bedsMax: it.bedsMax,
       baths: it.baths,
+      floorSqftMin: it.floorSqftMin,
+      floorSqftMax: it.floorSqftMax,
+      lotSqftMin: it.lotSqftMin,
+      lotSqftMax: it.lotSqftMax,
       type: it.type,
       listingType: it.listingType,
       intent: it.intent,
@@ -629,7 +669,7 @@ function ensureSchema(db: DatabaseSync): void {
       SELECT 'alias', term, area, development, type, 'taught', updated_at, NULL FROM aliases;
       DROP TABLE aliases;`);
   }
-  const EXTRA_COLS = ["explanation TEXT", "explained_at TEXT", "status TEXT", "priority TEXT", "beds_max INTEGER", "match_area TEXT"];
+  const EXTRA_COLS = ["explanation TEXT", "explained_at TEXT", "status TEXT", "priority TEXT", "beds_max INTEGER", "match_area TEXT", "floor_sqft_min REAL", "floor_sqft_max REAL", "lot_sqft_min REAL", "lot_sqft_max REAL"];
   db.exec(recordTableSql("supply", EXTRA_COLS) + ";\n" + recordTableSql("demand", EXTRA_COLS) + ";\n" + recordTableSql("needs_explanation", EXTRA_COLS) + ";");
   for (const t of ["supply", "demand", "needs_explanation"]) {
     const cols = new Set((db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name));
@@ -842,6 +882,7 @@ export class SearchStore {
           r.id, r.side, r.senderPhone, r.senderName, r.firm, r.category, r.chatId, r.firstSentAt, r.lastSentAt, r.timesSeen,
           JSON.stringify(r.groups), JSON.stringify(r.messageIds), r.area, r.development, r.price, r.currency, r.beds, r.bedsMax, r.baths,
           r.type, r.listingType, r.intent, r.propertyClass, r.notes, r.originalText, r.matchArea ?? null,
+          r.floorSqftMin, r.floorSqftMax, r.lotSqftMin, r.lotSqftMax,
         ];
         const cols: string[] = [...RECORD_COLS, "explanation", "explained_at", "status", "priority"];
         values.push(note?.explanation ?? null, note?.explainedAt ?? null, r.status, r.priority);
@@ -1287,6 +1328,10 @@ function toSearchRow(r: Record<string, unknown>, tab: Tab): SearchRow {
     beds: n(r.beds),
     bedsMax: n(r.beds_max),
     baths: n(r.baths),
+    floorSqftMin: n(r.floor_sqft_min),
+    floorSqftMax: n(r.floor_sqft_max),
+    lotSqftMin: n(r.lot_sqft_min),
+    lotSqftMax: n(r.lot_sqft_max),
     type: s(r.type),
     listingType: s(r.listing_type),
     intent: s(r.intent),

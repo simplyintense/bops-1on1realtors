@@ -170,7 +170,7 @@ export class PeriskopeStore {
   }
 
   /**
-   * Insert a post, or fill only fields that were missing (originalText, photos, senderName). Does not
+   * Insert a post, or fill only fields that were missing (originalText, photos, senderName, a floor or lot size). Does not
    * duplicate, and does not overwrite text that is already stored.
    */
   upsertPost(row: PostRecord): "added" | "refilled" | "unchanged" {
@@ -188,6 +188,15 @@ export class PeriskopeStore {
     if ((!existing.mediaFiles || !existing.mediaFiles.length) && row.mediaFiles?.length) patch.mediaFiles = row.mediaFiles;
     if ((!existing.mediaHashes || !existing.mediaHashes.length) && row.mediaHashes?.length) patch.mediaHashes = row.mediaHashes;
     if ((!existing.mediaUrls || !existing.mediaUrls.length) && row.mediaUrls?.length) patch.mediaUrls = row.mediaUrls;
+    // A size is filled only when the stored record has none of that kind, and a stored one is never replaced.
+    if (existing.floorSqftMin == null && existing.floorSqftMax == null && (row.floorSqftMin != null || row.floorSqftMax != null)) {
+      patch.floorSqftMin = row.floorSqftMin ?? null;
+      patch.floorSqftMax = row.floorSqftMax ?? null;
+    }
+    if (existing.lotSqftMin == null && existing.lotSqftMax == null && (row.lotSqftMin != null || row.lotSqftMax != null)) {
+      patch.lotSqftMin = row.lotSqftMin ?? null;
+      patch.lotSqftMax = row.lotSqftMax ?? null;
+    }
     if (!Object.keys(patch).length) {
       this.observe(existing, false);
       return "unchanged";
