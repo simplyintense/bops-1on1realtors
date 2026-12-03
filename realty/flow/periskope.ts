@@ -454,6 +454,7 @@ export function factsOf(body: string, terms: readonly KnownTerm[] = []): Facts {
   const place = applyKnownTerms({ area: findAreas(body)[0] ?? null, development: null, type: interest.types[0] ?? null, listingType: null }, body, terms);
   // A stay by the night or for a few days is a short let, whatever a taught term says about sale or rent. Its small dollar figure is a nightly rate (findBudget drops anything under 1,000), never a sale budget.
   if (readsAsShortStay(body)) place.listingType = "shortlet";
+  // A kind the post names with different figures is null (findSizes): a size is filed only when the text says one.
   const sizes = findSizes(body, { type: place.type });
   return {
     area: place.area ?? place.development,

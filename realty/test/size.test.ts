@@ -68,6 +68,9 @@ test("a label right after the figure decides floor or lot, and a text naming sev
   assert.equal(several.ambiguous.floor, true);
   assert.equal(findSizesDetailed("Approx. 1,500 sq ft, 1,500 sq. ft. living space").ambiguous.floor, false, "the same figure twice is not ambiguous");
   assert.equal(findSizesDetailed("2,500 sq ft on a 10,000 sq ft lot").ambiguous.lot, false);
+  assert.deepEqual(findSizes("Office 1: 240 sq. ft. – TT$3,500/month • Office 4: 280 sq. ft."), { floor: null, lot: null }, "different figures for one kind: no size, no guess");
+  assert.deepEqual(findSizes("Unit 15: 906 sq. ft. Unit 16: 1,200 sq. ft. 2,500 sq ft on a 10,000 sq ft lot"), { floor: null, lot: { min: 10000, max: null } }, "an ambiguous kind is dropped; the other kind stands");
+  assert.deepEqual(findSizes("Approx. 1,500 sq ft, 1,500 sq. ft. living space"), { floor: { min: 1500, max: null }, lot: null }, "the same figure twice is one size");
 });
 
 test("phone numbers, prices and furnishing shorthand are not sizes", () => {
@@ -114,6 +117,34 @@ test("a reparse fills a missing size but never overwrites a stored one", () => {
   assert.equal(reparsePost(emptied).lotSqftMin, 10000, "an empty lot is filled");
   const kept = keepStoredSizes({ ...base, floorSqftMin: 900, floorSqftMax: null }, { ...base, floorSqftMin: 5000 });
   assert.equal(kept.floorSqftMin, 900);
+});
+
+test("intake files no floor for a post that names several different floor areas, and a single figure is filed", () => {
+  const several = recordOf("m6", "Office 1: 240 sq. ft. – TT$3,500/month • Office 4: 280 sq. ft.");
+  assert.equal(several.floorSqftMin ?? null, null, "the first figure would be a guess");
+  assert.equal(several.floorSqftMax ?? null, null);
+  assert.equal(recordOf("m7", "Office 240 sq. ft. – TT$3,500/month").floorSqftMin, 240);
+});
+
+test("sizesOf: an ambiguous text fills no size, a single figure fills, and a stored size is kept", () => {
+  const root = mkdtempSync(join(tmpdir(), "size-ambiguous-"));
+  const row = (messageId: string, originalText: string, over: Record<string, unknown> = {}) => ({
+    messageId, chatId: "c@g.us", groupName: "G", sentAt: "2026-11-02T12:00:00.000Z", category: "listing_for_rent", cobroke: false, senderPhone: "+18685550101", senderName: "A", firm: null,
+    area: "Port of Spain", development: null, price: 3_500, currency: "TTD", beds: null, baths: null, type: "office", listingType: "rent", intent: "rent", propertyClass: "rent", notes: null,
+    originalText, set: "supply", ...over,
+  });
+  const lines = [
+    row("amb", "Office 1: 240 sq. ft. – TT$3,500/month • Office 4: 280 sq. ft."),
+    row("one", "Office 240 sq. ft. – TT$3,500/month", { senderPhone: "+18685550102", price: 3_600 }),
+    row("kept", "Office 1: 240 sq. ft. Office 4: 280 sq. ft.", { senderPhone: "+18685550103", price: 3_700, floorSqftMin: 260, floorSqftMax: null }),
+  ];
+  writeFileSync(join(root, "supply.jsonl"), lines.map((r) => `${JSON.stringify(r)}\n`).join(""), { mode: 0o600 });
+  writeFileSync(join(root, "demand.jsonl"), "", { mode: 0o600 });
+  const rows = withSearchStore(root, (s) => s.search({ kind: "supply", limit: 50 })).rows;
+  const byId = (id: string) => rows.find((r) => r.messageIds?.includes(id))!;
+  assert.deepEqual([byId("amb").floorSqftMin, byId("amb").floorSqftMax], [null, null], "several figures for one kind: none filled");
+  assert.equal(byId("one").floorSqftMin, 240, "a single figure fills");
+  assert.equal(byId("kept").floorSqftMin, 260, "a stored size is kept as it is");
 });
 
 test("upsertPost fills a size only into a record that has none, and never replaces one", () => {
