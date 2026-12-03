@@ -1,3 +1,4 @@
+import type { PlaceTag } from "./places.ts";
 import type { Agent } from "../agents.ts";
 import type { Currency, Inquiry, ListingType } from "./engine.ts";
 import type { PropertyKind } from "./taxonomy.ts";
@@ -43,6 +44,10 @@ export type Listing = {
   /** No CRM column for this: it stays flagged until someone fills it in. */
   viewingArrangements?: string | null;
   photoCount?: number;
+  /** The CRM's place tags (listing_places), only when DESK_CONTROLLED_PLACES is on and the listing has any. */
+  placeTags?: PlaceTag[];
+  /** The old area text (neighborhood, else city, else region) when `area` was set from the primary place tag. */
+  legacyArea?: string;
 };
 
 export interface CrmSource {

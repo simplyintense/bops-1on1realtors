@@ -1,3 +1,4 @@
+import type { PlaceDirectory } from "./places.ts";
 import { normalizePhone } from "../extract.ts";
 import type { DeskListing } from "./recommendations.ts";
 import type { CrmSource, Listing } from "./source.ts";
@@ -17,7 +18,8 @@ import type { CrmSource, Listing } from "./source.ts";
 export const CRM_NOT_CONNECTED_TEXT = "CRM not connected yet, so our own listings aren't in these matches and requests can't be tied to an agent.";
 export const CRM_UNREACHABLE_TEXT = "The 1on1 CRM couldn't be reached just now, so our own listings aren't in these matches. Try again in a minute.";
 
-export type CrmListingsState = { status: "not-connected"; text: string } | { status: "ok"; listings: Listing[] };
+/** `places`: the CRM's place list, only with DESK_CONTROLLED_PLACES on (null or absent otherwise). */
+export type CrmListingsState = { status: "not-connected"; text: string } | { status: "ok"; listings: Listing[]; places?: PlaceDirectory | null };
 
 /** An agent as the desk needs one. email is lower-cased; phone is normalized (+1868…) or null when the CRM has none. */
 export type SeamAgent = { id: number; name?: string | null; email: string | null; phone: string | null };
@@ -45,12 +47,14 @@ export function seamAgent(a: { id: number; name?: string | null; email: string |
 }
 
 /** The seam over a read-only CrmSource (LiveCrmSource in production). Fails closed. */
-export function liveCrmSeam(source: Pick<CrmSource, "listings" | "agents">): CrmSeam {
+export function liveCrmSeam(source: Pick<CrmSource, "listings" | "agents"> & { placeDirectory?: () => Promise<PlaceDirectory | null> }): CrmSeam {
   return {
     connected: true,
     async listings() {
       try {
-        return { status: "ok", listings: await source.listings() };
+        const listings = await source.listings();
+        const places = source.placeDirectory ? await source.placeDirectory().catch(() => null) : null;
+        return places ? { status: "ok", listings, places } : { status: "ok", listings };
       } catch {
         return { status: "not-connected", text: CRM_UNREACHABLE_TEXT };
       }

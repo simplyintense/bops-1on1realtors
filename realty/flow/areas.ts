@@ -4,7 +4,7 @@
  * resolve_area); this file holds no gazetteer of its own. Staff aliases are local (AliasTable) and go to
  * market-ingest, not here.
  *
- * Regions are the seven strings in REGIONS. The island is the resolver's `island` ("Tobago" or "Trinidad"); only
+ * Regions are the strings in REGIONS. The island is the resolver's `island` ("Tobago" or "Trinidad"); only
  * when that's absent is it read from the region (region "Tobago" is Tobago, every other region is Trinidad).
  * A Tobago area never matches a Trinidad one, even when a neighbour list says it does (areaTier checks the
  * islands before anything else). An island the name spells out ("West Tobago") is the island it matches on, whatever the
@@ -33,7 +33,8 @@
  *                 an unrecognised name: { area: null, unresolved: true, suggestions }
  */
 
-export const REGIONS = ["Port of Spain", "North West", "North East", "East–West Corridor", "Central", "South", "Tobago"] as const;
+// South East and International match the CRM's place list (realty/flow/places.ts UMBRELLA_REGION). International is its own region, on no island.
+export const REGIONS = ["Port of Spain", "North West", "North East", "East–West Corridor", "Central", "South", "South East", "Tobago", "International"] as const;
 export type Region = (typeof REGIONS)[number];
 export type Island = "Trinidad" | "Tobago";
 
@@ -89,17 +90,17 @@ export function areaKey(text: string): string {
   return text.replace(/[–—]/g, "-").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-/** The exact region string for a name (any case), or null if it isn't one of the seven. */
+/** The exact region string for a name (any case), or null if it isn't one of REGIONS. */
 export function parseRegion(value: unknown): Region | null {
   if (typeof value !== "string") return null;
   const k = areaKey(value);
   return REGIONS.find((r) => areaKey(r) === k) ?? null;
 }
 
-/** "Tobago" for the Tobago region, "Trinidad" for the other six, null when there's no known region. */
+/** "Tobago" for the Tobago region, null for International (abroad) or no known region, "Trinidad" for the rest. */
 export function islandOf(region: string | null | undefined): Island | null {
   const r = parseRegion(region);
-  if (!r) return null;
+  if (!r || r === "International") return null;
   return r === "Tobago" ? "Tobago" : "Trinidad";
 }
 

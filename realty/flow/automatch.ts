@@ -6,6 +6,7 @@ import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
+import { PARENT_TAG_AREA, placeAreaRelation, type PlaceDirectory } from "./places.ts";
 import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
@@ -19,7 +20,9 @@ import type { Listing } from "./source.ts";
  * pair here is one matchOurListings would also give. Money is compared in TTD at the fixed rate (fx.ts). The score is this file's:
  *   price 25    the listing at or under the budget is full (a range: anywhere from its floor to its ceiling); linear down to 0 at 20%
  *               past the edge (PRICE_BAND); a missing price or budget is 0, and a floor with no ceiling is an unknown budget (0)
- *   area 30     same area 30, a region asked for by name ("North West") 20, nearby 15
+ *   area 30     same area 30, a region asked for by name ("North West") 20, nearby 15. With DESK_CONTROLLED_PLACES on and a tagged
+ *               listing (places.ts): exact place tag 30, the asked place as a parent tag (Maraval ask, Moka listing) 25, the asked
+ *               place inside the listing's place (Moka ask, Maraval-only listing) nearby 15, an umbrella ask in its region 20
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
@@ -153,7 +156,7 @@ export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): 
  * listing's area against the ask's (null when it isn't checked: no points for area then). `driveMinutes` is the taught drive
  * time to a nearby listing's area, when there is one. Pure.
  */
-export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null }): Scored {
+export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null; area?: { points: number; text: string } }): Scored {
   const cur = ask.currency;
   const askCategory = categoryOfRequest(ask.type, ask.beds);
 
@@ -182,7 +185,8 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   let area: { points: number; text: string };
   // A region asked for by name is less than a place: the listing is somewhere in it, not in the place the ask named.
   const areaLabel = ask.areaGuess ? null : ask.area;
-  if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
+  if (o.area) area = o.area;
+  else if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
   else if (o.areaRelation === "same") area = { points: WEIGHT.area, text: areaLabel ? `Same area (${areaLabel})` : "Same area" };
   else if (o.areaRelation === "nearby") area = { points: WEIGHT.area / 2, text: nearbyDriveLabel(l.area || "a neighbour", o.driveMinutes ?? null) };
   else area = { points: 0, text: "area not checked" };
@@ -287,7 +291,14 @@ export function askFactsOf(a: AutomatchAsk): AskFacts {
  * as matchOurListings would give. An ask with no area is never matched. One pair per ask and listing: a listing that is
  * repeated in the CRM's list is counted once. Area lookups are once per distinct area.
  */
-export async function automatchPairs(asks: readonly AutomatchAsk[], listings: readonly Listing[], areas: AreaResolver, now: Date, knowledge: AreaKnowledgeIndex | null = null): Promise<AutomatchPair[]> {
+export async function automatchPairs(
+  asks: readonly AutomatchAsk[],
+  listings: readonly Listing[],
+  areas: AreaResolver,
+  now: Date,
+  knowledge: AreaKnowledgeIndex | null = null,
+  places: PlaceDirectory | null = null,
+): Promise<AutomatchPair[]> {
   const out: AutomatchPair[] = [];
   const onceById = [...new Map(listings.map((l) => [l.id, l] as const)).values()];
   const seenAsk = new Set<string>();
@@ -303,12 +314,33 @@ export async function automatchPairs(asks: readonly AutomatchAsk[], listings: re
   const shared = onceEach(areas);
   await resolveAll(shared, work.flatMap(({ area, fits }) => {
     const plan = areasForMatch(area);
-    return [...plan.same, ...plan.nearby, ...fits.map((l) => l.area).filter(Boolean)];
+    return [...plan.same, ...plan.nearby, ...fits.flatMap((l) => [l.area, l.legacyArea ?? ""]).filter(Boolean)];
   }));
   for (const { ask, area, fits } of work) {
-    const ctx = await ourAreaContext(area, fits, shared, knowledge);
+    // A tagged listing's old area text is checked too, so taught pairs and directory answers on the old names keep working.
+    const legacy = places ? fits.flatMap((l) => (l.legacyArea ? [{ ...l, area: l.legacyArea }] : [])) : [];
+    const ctx = await ourAreaContext(area, legacy.length ? [...fits, ...legacy] : fits, shared, knowledge);
     for (const l of fits) {
-      const rel = ourAreaRelation(ctx, l);
+      const byTag = places ? placeAreaRelation(places, area, l) : null;
+      // DESK_CONTROLLED_PLACES: the list's own structure (same place, parent/child, umbrella, island) decides; two unrelated places
+      // ("outside") go to the old rules, where taught pairs (drive times, apart) and the directory decide as before. The old rules
+      // also read a tagged listing's old area text (legacyArea), so names taught against it still count.
+      const relNow = ourAreaRelation(ctx, l);
+      const relOld = l.legacyArea && places ? ourAreaRelation(ctx, { ...l, area: l.legacyArea }) : null;
+      const rel = relNow?.tier === "same-area" || !relOld ? relNow : relOld?.tier === "same-area" || !relNow ? relOld : relNow;
+      // Inside (Moka ask, Maraval-only listing) is nearby; when the old rules already call it a neighbour, their reason (drive time) is kept.
+      const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour";
+      if (byTag && byTag.kind !== "outside" && !keepOld) {
+        if (byTag.kind === "never") continue;
+        const label = ask.areaGuess ? null : ask.area;
+        const tagged = byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
+          : byTag.kind === "parent-tag" ? { areaRelation: "same" as const, area: { points: PARENT_TAG_AREA, text: `In ${byTag.place.name} (listed in ${l.area || byTag.via.name})` } }
+          : byTag.kind === "inside" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${byTag.place.name} is in ${byTag.via.name}` } }
+          : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})` } };
+        out.push({ ...scorePair(ask, l, { areaRelation: tagged.areaRelation, now, area: tagged.area }), ask, listing: l, areaRelation: tagged.areaRelation });
+        continue;
+      }
+      // Untagged, unknown ask, or two unrelated places on the list ("outside"): the old rules decide, exactly as with the flag off.
       if (!rel) continue;
       const areaRelation: AreaRelation = rel.tier === "same-area" ? "same" : "nearby";
       const driveMinutes = rel.via === "taught" ? (rel.relMin ?? null) : null;

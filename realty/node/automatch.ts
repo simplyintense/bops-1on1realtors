@@ -161,7 +161,9 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const active = crm.listings.filter((l) => l.status === "active" && !listingTitleUnavailable(l.title));
   const areas = o.areas ?? areasOf(root, env, o.fetcher, taught);
   const knowledge = withTaught(resolveAreaKnowledge(join(dirname(root), "area-knowledge.json")), areaTaught);
-  const scored = await automatchPairs(asks, active, areas, o.now ?? new Date(), knowledge);
+  // DESK_CONTROLLED_PLACES: the CRM's place list, with the Desk's taught names as extra aliases (null with the flag off).
+  const places = crm.places ? crm.places.withTaughtAliases(aliasesOf(taught)) : null;
+  const scored = await automatchPairs(asks, active, areas, o.now ?? new Date(), knowledge, places);
   // The agents' feedback (flow/agent-feedback.ts) changes what's matched, before the folding and the bands.
   const postIdOf = (askId: string) => {
     const m = byId.get(askId)?.messageIds[0];
