@@ -195,6 +195,7 @@ const CORE = [
   "flow/automatch-soft-alert.ts",
   "flow/learn-view.ts", "flow/flag-match.ts", "flow/holding-agent-alerts.ts", "flow/reason-review.ts", "flow/places.ts",
   "flow/previously-emailed.ts",
+  "flow/search-filters.ts", "flow/search-places.ts", "flow/place-index.ts",
   // Imported (for values) by the core:
   "extract.ts", "dedupe.ts", "agents.ts",
 ];

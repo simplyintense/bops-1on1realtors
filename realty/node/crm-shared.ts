@@ -1,4 +1,5 @@
 import { placesEnabled } from "../flow/places.ts";
+import type { PlaceIndex } from "../flow/place-index.ts";
 import { createHash } from "node:crypto";
 import { Crm, crmEnv } from "../crm.ts";
 import { liveCrmSeam, NOT_CONNECTED, type CrmSeam } from "../flow/crm-seam.ts";
@@ -23,6 +24,33 @@ export function sharedCrmSource(env: Env = runtimeEnv(), fetcher?: typeof fetch)
   if (fetcher) return new LiveCrmSource(new Crm(e, fetcher), { places });
   if (!shared || shared.key !== `${key}|${places}`) shared = { key: `${key}|${places}`, source: new LiveCrmSource(new Crm(e), { places }) };
   return shared.source;
+}
+
+/** The longest a search waits for the CRM's place list; past this the search reads the old area text (the list is still cached when it lands). */
+export const SEARCH_PLACES_WAIT_MS = 3_000;
+
+/**
+ * The CRM's place list for the WhatsApp search, as a PlaceIndex (no taught aliases). Null when there are no CRM settings,
+ * DESK_CONTROLLED_PLACES is off, the list can't be read, or it takes longer than SEARCH_PLACES_WAIT_MS. Never throws:
+ * a search always runs, on the old text when this is null.
+ */
+export async function searchPlaceDirectory(env: Env = runtimeEnv()): Promise<PlaceIndex | null> {
+  try {
+    if (!placesEnabled(env)) return null;
+    const source = sharedCrmSource(env);
+    if (!source) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), SEARCH_PLACES_WAIT_MS);
+    });
+    try {
+      return await Promise.race([source.placeList(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** The seam for this server: the live read-only CRM when ONEON1_CRM_* are set, else NOT_CONNECTED. */
