@@ -63,6 +63,8 @@ export type LeadInput = {
     areaGuess?: boolean;
   };
   listing: {
+    /** The CRM listing id. An alert also records it, so a listing whose url comes or goes is still the same pair. */
+    id?: string;
     /** The CRM title as it came; the cards and messages show shortListingTitle of it (with the fields below). */
     title: string;
     url: string | null;

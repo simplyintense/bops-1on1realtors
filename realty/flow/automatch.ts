@@ -6,13 +6,14 @@ import { isUsd, moneyWithTtd, shortMoney, ttdValue } from "./fx.ts";
 import { moneyLabel } from "./market-search.ts";
 import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAreaContext, ourAreaRelation, PRICE_BAND, type LiveRequest } from "./live-match.ts";
 import { nearbyDriveLabel } from "./taught-areas.ts";
-import { PARENT_TAG_AREA, namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
+import { namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
 import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
 import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
+import type { FeatureCode } from "./search-filters.ts";
 import { askedSizeLabel, sizeLabel, type Size } from "./size.ts";
-import type { SizeHold } from "./size-gate.ts";
+import { listingFloorSqft, type SizeHold } from "./size-gate.ts";
 
 /**
  * 1on1 CRM Automatch: WhatsApp demand (people looking, from the search store) against our active CRM listings, each pair
@@ -23,8 +24,9 @@ import type { SizeHold } from "./size-gate.ts";
  *   price 25    the listing at or under the budget is full (a range: anywhere from its floor to its ceiling); linear down to 0 at 20%
  *               past the edge (PRICE_BAND); a missing price or budget is 0, and a floor with no ceiling is an unknown budget (0)
  *   area 30     same area 30, a region asked for by name ("North West") 20, nearby 15. With DESK_CONTROLLED_PLACES on and a tagged
- *               listing (places.ts): exact place tag 30, the asked place as a parent tag (Maraval ask, Moka listing) 25, the asked
- *               place inside the listing's place (Moka ask, Maraval-only listing) nearby 15, an umbrella ask in its region 20
+ *               listing (places.ts): exact place tag 30, the asked place as a parent tag (Maraval ask, Moka listing) nearby 15, the
+ *               asked place inside the listing's place (Moka ask, Maraval-only listing) nearby 15, an umbrella ask in its region 20
+ *               (and a region-only ask is capped below strong, REGION_ONLY_SCORE_CAP)
  *   beds 20     in the asked beds (a range: any in it) 20, one more than the most asked 10, else 0 (fewer than asked is out); missing 0
  *   type 10     sale/rent agrees (5; eligibility makes it agree) + kind of place agrees (5; no type asked is 5)
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
@@ -41,7 +43,11 @@ import type { SizeHold } from "./size-gate.ts";
  * flexible, unknown or null, same-state, and sales are unchanged. A typeless ask that names bedrooms is treated as
  * residential and will not match a commercial listing. The kind penalty (kindMismatchPenalty) takes off 30 (KIND_MISMATCH_PENALTY)
  * for a house-only ask against an apartment, a standalone ask against a townhouse or apartment, or an apartment-only ask against
- * a house. Anything else (both kinds named, "home" alone, a villa, an unknown listing type) takes no penalty.
+ * a house. When the title names no kind, the CRM style does: house, or apartment-townhouse (which counts as an apartment for this, so only
+ * the house-only and standalone asks are penalised). Anything else (both kinds named, "home" alone, a villa, an unknown listing type) takes no penalty.
+ * Category (usage and style, categoryOfListing) is a hard exclude in live matching, so it is not scored here.
+ * Features (featureFit) are a signed part, never an exclusion: a feature the ask names and the listing lists adds 3 (up to 6); one it
+ * does not list takes 5 off (up to 10). Only when the listing has a features list. Office space counts for a residential ask only.
  * Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
  * Square footage (size-gate.ts) is a firm check, not a score part, and it runs before the feedback and the folding: when the request
@@ -75,6 +81,8 @@ export const KIND_MISMATCH_PENALTY = 30;
 export const REPOST_BUDGET_TOLERANCE = 0.15;
 /** A region-level ask's area points when the listing is in the region (a named place gets WEIGHT.area). */
 export const AREA_IN_REGION = 20;
+/** A region-only ask (its area is an umbrella, not a place) can't reach a strong match: its score is capped here. Kept in penalty.cap. */
+export const REGION_ONLY_SCORE_CAP = STRONG - 1;
 const DAY_MS = 86_400_000;
 /** Recency by the ask's age in whole days: [the most days in the tier, its points]. Over the last tier is 0. */
 export const RECENCY_TIERS: readonly (readonly [number, number])[] = [
@@ -128,9 +136,10 @@ export type AutomatchAsk = {
 
 export type AreaRelation = "same" | "nearby";
 /** `lot` is present only when the ask and the listing both gave a lot size; absent means "not compared", not 0. */
-export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number };
+export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number; features?: number };
 /**
- * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it, so
+ * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it (furnishing,
+ * or a region-only ask's REGION_ONLY_SCORE_CAP; a region-only pair can have points 0 here), so
  * reapplyPenalties can put them back after the agents' feedback rescored a pair from its parts. Absent when there was none.
  */
 export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null } };
@@ -157,6 +166,10 @@ function askKinds(ask: Omit<AutomatchAsk, "id">): Set<KindName> {
 
 const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
 
+/** The kind a CRM style gives a listing whose title names none: house, or apartment-townhouse (its word, and the kind it is checked as). */
+const styleKind = (style: string | null | undefined): { word: string; kind: KindName } | null =>
+  style === "house" ? { word: "house", kind: "house" } : style === "apartment-townhouse" ? { word: "apartment or townhouse", kind: "apartment" } : null;
+
 /**
  * The kind penalty, 30 points, for three mismatches only: a house-only ask (house, bungalow, stand alone, detached or single family,
  * and no townhouse, apartment, condo, flat, unit or villa) against an apartment or condo; a standalone ask (stand alone, detached or
@@ -165,8 +178,14 @@ const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
  */
 export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): { points: number; text: string | null } {
   const named = askKinds(ask);
-  const listed = listingTypeWord(l.title, l.propertyKind);
-  const listedKind: KindName | null = listed === "townhouse" ? "townhouse" : listed === "apartment" || listed === "condo" ? "apartment" : listed === "house" || listed === "bungalow" ? "house" : null;
+  // When the title names no kind, the CRM's style does: house, or apartment-townhouse (either; the apartment kind stands for it, so
+  // only the house-only and standalone asks are penalised against it).
+  const titled = listingTypeWord(l.title, l.propertyKind);
+  const fromStyle = titled ? null : styleKind(l.style);
+  const listed = titled ?? fromStyle?.word ?? null;
+  const listedKind: KindName | null = fromStyle
+    ? fromStyle.kind
+    : listed === "townhouse" ? "townhouse" : listed === "apartment" || listed === "condo" ? "apartment" : listed === "house" || listed === "bungalow" ? "house" : null;
   if (!listed || !listedKind) return { points: 0, text: null };
   const houseFamily = named.has("house") || named.has("standalone");
   const standaloneOnly = named.has("standalone") && !named.has("townhouse") && !named.has("apartment");
@@ -179,12 +198,47 @@ export function kindMismatchPenalty(ask: Omit<AutomatchAsk, "id">, l: Listing): 
   return { points: 0, text: null };
 }
 
+/** The features an ask names, by tight phrases in its text (not search-filters' FTS words). `residential` ones count only for a residential ask. */
+const ASK_FEATURES: readonly { code: FeatureCode; label: string; re: RegExp; residential?: true }[] = [
+  { code: "pool", label: "pool", re: /\bpool\b/i },
+  { code: "gym", label: "gym", re: /\bgym\b/i },
+  { code: "garden", label: "garden", re: /\b(?:garden|yard)\b/i },
+  { code: "balcony", label: "balcony", re: /\bbalcon(?:y|ies)\b/i },
+  { code: "gated_compound", label: "gated compound", re: /\bgated\b/i },
+  { code: "pet_friendly", label: "pet friendly", re: /\bpet[\s-]?friendly\b|\bpets allowed\b|\bwith (?:a )?(?:dogs?|cats?|pets?)\b/i },
+  { code: "parking_spaces", label: "parking", re: /\b(?:parking|garage|carport)\b/i },
+  { code: "kitchen_apps", label: "kitchen appliances", re: /\bappliances\b/i },
+  { code: "utilities_included", label: "utilities included", re: /\butilities\s+included\b/i },
+  { code: "security", label: "security", re: /\bsecurity\b(?!\s+deposit)/i },
+  { code: "office_space", label: "office space", re: /\b(?:office space|home office|study)\b/i, residential: true },
+];
+export const FEATURE_HIT_POINTS = 3;
+export const FEATURE_HIT_MAX = 6;
+export const FEATURE_MISS_POINTS = 5;
+export const FEATURE_MISS_MAX = 10;
+
+/**
+ * The features part: each feature the ask names that the listing lists adds FEATURE_HIT_POINTS (at most FEATURE_HIT_MAX), and each one
+ * it does not list takes FEATURE_MISS_POINTS off (at most FEATURE_MISS_MAX). Only when the listing has a features list and the ask names
+ * one; otherwise null (no part). Never excludes. Pure.
+ */
+export function featureFit(ask: Omit<AutomatchAsk, "id">, askCategory: string | null, listed: readonly string[] | null | undefined): { points: number; text: string } | null {
+  if (!listed?.length || !ask.text) return null;
+  const residential = askCategory === "residential";
+  const named = ASK_FEATURES.filter((f) => (!f.residential || residential) && f.re.test(ask.text ?? ""));
+  if (!named.length) return null;
+  const has = named.filter((f) => listed.includes(f.code));
+  const lacks = named.filter((f) => !listed.includes(f.code));
+  const points = Math.min(FEATURE_HIT_MAX, has.length * FEATURE_HIT_POINTS) - Math.min(FEATURE_MISS_MAX, lacks.length * FEATURE_MISS_POINTS);
+  return { points, text: [...has.map((f) => `has ${f.label}`), ...lacks.map((f) => `no ${f.label} listed`)].join(", ") };
+}
+
 /**
  * One ask against one listing: the score (an integer 0–100), its parts, and the one-line reason. `areaRelation` is the
  * listing's area against the ask's (null when it isn't checked: no points for area then). `driveMinutes` is the taught drive
  * time to a nearby listing's area, when there is one. Pure.
  */
-export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null; area?: { points: number; text: string } }): Scored {
+export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRelation: AreaRelation | null; now: Date; driveMinutes?: number | null; area?: { points: number; text: string; region?: boolean } }): Scored {
   const cur = ask.currency;
   const askCategory = categoryOfRequest(ask.type, ask.beds);
 
@@ -213,8 +267,10 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   let area: { points: number; text: string };
   // A region asked for by name is less than a place: the listing is somewhere in it, not in the place the ask named.
   const areaLabel = ask.areaGuess ? null : ask.area;
+  // The "In region" path: the ask is a region, and the pair's area is the region's (by name here, or by the tagged region path).
+  const inRegion = o.area ? o.area.region === true : o.areaRelation === "same" && parseRegion(ask.area) != null;
   if (o.area) area = o.area;
-  else if (o.areaRelation === "same" && parseRegion(ask.area)) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
+  else if (inRegion) area = { points: AREA_IN_REGION, text: areaLabel ? `In region (${areaLabel})` : "In region" };
   else if (o.areaRelation === "same") area = { points: WEIGHT.area, text: areaLabel ? `Same area (${areaLabel})` : "Same area" };
   else if (o.areaRelation === "nearby") area = { points: WEIGHT.area / 2, text: nearbyDriveLabel(l.area || "a neighbour", o.driveMinutes ?? null) };
   else area = { points: 0, text: "area not checked" };
@@ -247,24 +303,31 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
   }
 
   const lot = lotFit(ask.lot, l.lotSqft);
-  const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points, ...(lot ? { lot: lot.points } : {}) };
+  const feat = featureFit(ask, askCategory, l.features);
+  const parts: ScoreParts = { price: price.points, area: area.points, beds: beds.points, saleRent, kind, recency: recency.points, ...(lot ? { lot: lot.points } : {}), ...(feat ? { features: feat.points } : {}) };
   const flexible = listingIsFurnishingFlexible(l);
   const rawFurnish = furnishingMismatchPenalty(ask.listingType, ask.furnishing, l.furnishing);
   const furnish = flexible && rawFurnish.points > 0 ? { points: 0, text: "furnishing flexible (no penalty)" } : rawFurnish;
   const kindPenalty = kindMismatchPenalty(ask, l);
-  const bits = [area.text, beds.text, price.text, lot?.text, recency.text, furnish.text, kindPenalty.text];
+  const bits = [area.text, beds.text, price.text, lot?.text, recency.text, furnish.text, kindPenalty.text, feat?.text];
   let score = Math.min(100, Math.max(0, totalScore(parts) - furnish.points - kindPenalty.points));
   if (furnish.points > 0 && score > FURNISHING_MISMATCH_SCORE_CAP) {
     score = FURNISHING_MISMATCH_SCORE_CAP;
     bits.push("furnishing mismatch cannot reach a strong match");
   }
+  if (inRegion && score > REGION_ONLY_SCORE_CAP) {
+    score = REGION_ONLY_SCORE_CAP;
+    bits.push("region only, cannot reach a strong match");
+  }
   const reason = bits.filter((s): s is string => s != null).join(", ");
   const penaltyPoints = furnish.points + kindPenalty.points;
+  const caps = [furnish.points > 0 ? FURNISHING_MISMATCH_SCORE_CAP : null, inRegion ? REGION_ONLY_SCORE_CAP : null].filter((c): c is number => c != null);
+  const cap = caps.length ? Math.min(...caps) : null;
   return {
     score,
     reason,
     parts,
-    ...(penaltyPoints > 0 ? { penalty: { points: penaltyPoints, cap: furnish.points > 0 ? FURNISHING_MISMATCH_SCORE_CAP : null } } : {}),
+    ...(penaltyPoints > 0 || cap != null ? { penalty: { points: penaltyPoints, cap } } : {}),
   };
 }
 
@@ -385,16 +448,18 @@ export async function automatchPairs(
       const rel = relNow?.tier === "same-area" || !relOld ? relNow : relOld?.tier === "same-area" || !relNow ? relOld : relNow;
       // Inside (Moka ask, Maraval-only listing) is nearby; when the old rules already call it a neighbour, their reason (drive time) is kept.
       // The listing's own title or address naming the asked place beats a broader tag (Moka ask, a listing tagged only Maraval): same area, 30.
+      // Only for "inside": a parent-tag pair (Port of Spain ask, Maraval listing) is a descendant expansion, so the text can't lift it to 30.
       const named = byTag?.kind === "inside" ? namedInListing(places!, area, l) : null;
       const keepOld = byTag?.kind === "inside" && rel?.tier === "neighbour" && !named;
       if (byTag && byTag.kind !== "outside" && !keepOld) {
         if (byTag.kind === "never") continue;
         const label = ask.areaGuess ? null : ask.area;
+        // A place reached only through the list's structure (its child or its parent tag) is nearby, never the same area.
         const tagged = named ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: `Same area (${label ? `${label}, ` : ""}named in the listing's ${named.where})` } }
           : byTag.kind === "exact" ? { areaRelation: "same" as const, area: { points: WEIGHT.area, text: label ? `Same area (${label})` : "Same area" } }
-          : byTag.kind === "parent-tag" ? { areaRelation: "same" as const, area: { points: PARENT_TAG_AREA, text: `In ${byTag.place.name} (listed in ${l.area || byTag.via.name})` } }
+          : byTag.kind === "parent-tag" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${l.area || byTag.via.name} is in ${byTag.place.name}` } }
           : byTag.kind === "inside" ? { areaRelation: "nearby" as const, area: { points: WEIGHT.area / 2, text: `Nearby: ${byTag.place.name} is in ${byTag.via.name}` } }
-          : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})` } };
+          : { areaRelation: "same" as const, area: { points: AREA_IN_REGION, text: `In region (${byTag.region})`, region: true } };
         out.push({ ...scorePair(ask, l, { areaRelation: tagged.areaRelation, now, area: tagged.area }), ask, listing: l, areaRelation: tagged.areaRelation });
         continue;
       }
@@ -567,9 +632,13 @@ const ADVERT_WORDS = new RegExp(
     String.raw`\bluxury\b`,
     String.raw`\bresidences?\b`,
     String.raw`\bexclusive\b`,
+    String.raw`\bopportunit(?:y|ies)\b`,
+    String.raw`\bhome\s+away\s+from\s+home\b`,
+    String.raw`\bcommercial\s+(?:rental|lease)\b`,
     String.raw`\bjust\s+listed\b`,
     String.raw`\bnew\s+listing\b`,
     String.raw`\b(?:available\s+now|now\s+available|units?\s+available)\b`,
+    String.raw`\bwe\s+have\b[^.\n!?]{0,60}?\bavailable\b`,
     String.raw`\bsq\.?\s*f(?:t|eet)\b`,
     String.raw`\b(?:freehold|leasehold)\b`,
     String.raw`\bo\.?n\.?o\b`,
@@ -581,8 +650,11 @@ const ADVERT_WORDS = new RegExp(
   "iu",
 );
 
-/** An advert's pitch ("an excellent opportunity for an investor looking to acquire …"): its "looking to" is not a request. */
-const ADVERT_PITCH = /\b(?:opportunity|ideal|perfect|great|suit(?:s|ed)?)\b[^.\n]{0,80}?\b(?:investors?|buyers?|families|owners?)\b[^.\n]*/gi;
+/** An advert's pitch ("an excellent opportunity for an investor looking to acquire …", "an opportunity for companies seeking …"): its "looking to" is not a request. */
+const ADVERT_PITCH = /\b(?:opportunity|ideal|perfect|great|suit(?:s|ed)?)\b[^.\n]{0,80}?\b(?:investors?|buyers?|families|owners?|companies|businesses|entrepreneurs|executives|teams)\b[^.\n]*/gi;
+
+/** A question an advert asks its reader ("Looking for a new home?", "Are you renovating…?"): a pitch, not asking wording. Not a message's first sentence, which is the request itself. */
+const RHETORICAL_QUESTION = /(?<=[\n.!]\s*)(?:looking\s+for|are\s+you|do\s+you)\b[^.!?\n]*\?/gi;
 
 /** Asking wording is looked for in this many leading characters (a request says what it wants up front). */
 const ASKING_WINDOW = 250;
@@ -591,15 +663,52 @@ const ASKING_WINDOW = 250;
 const SHORT_QUESTION = 300;
 
 /**
- * True when a WhatsApp message reads as a listing advert rather than a request: it has advert wording and no asking wording
- * (ASKING_WORDS), and it is not a short question. Pure. Used to leave adverts out of Automatch (askOf).
+ * True when a WhatsApp message reads as a listing advert rather than a request. Pure. Used to leave adverts out of Automatch (askOf).
+ * The headline (the first non-empty line) decides when it has advert wording and no asking wording. Otherwise the advert wording
+ * must be there and no asking wording near the start, once the pitch and the rhetorical questions are read out, and it is not a
+ * short question.
  */
 export function looksLikeAdvert(text: string | null | undefined): boolean {
   const t = (text ?? "").trim();
+  if (!t || (t.endsWith("?") && t.length <= SHORT_QUESTION)) return false;
+  const headline = t.split("\n").find((line) => line.trim())?.trim() ?? "";
+  if (ADVERT_WORDS.test(headline) && !ASKING_WORDS.test(headline)) return true;
   // Asking wording counts near the start only: adverts often say "ideal for buyers seeking …" further down.
-  if (!t || ASKING_WORDS.test(t.replace(ADVERT_PITCH, " ").slice(0, ASKING_WINDOW))) return false;
-  if (t.endsWith("?") && t.length <= SHORT_QUESTION) return false;
-  return ADVERT_WORDS.test(t);
+  const body = t.replace(ADVERT_PITCH, " ").replace(RHETORICAL_QUESTION, " ");
+  return !ASKING_WORDS.test(body.slice(0, ASKING_WINDOW)) && ADVERT_WORDS.test(body);
+}
+
+/** Title and address words that name no place: the type, the deal and the filler. A name is a word of four letters or more not in here. */
+const NAME_STOP = new Set(["office", "studio", "space", "apartment", "house", "townhouse", "condo", "land", "unit", "rent", "sale", "road", "street", "avenue", "lane", "drive", "close", "trace", "gardens", "village", "lands", "towers", "with", "from", "that", "this"]);
+
+/** The title and address words that name the listing's place, lower case. */
+const placeWords = (l: Pick<Listing, "title" | "address">): string[] =>
+  [...new Set((`${l.title ?? ""} ${l.address ?? ""}`.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !NAME_STOP.has(w)))];
+
+/** The text names the listing: two of its place words (or all of them, when it has only one) appear in it. */
+function namesListing(text: string, l: Pick<Listing, "title" | "address">): boolean {
+  const words = placeWords(l);
+  if (!words.length) return false;
+  const said = new Set(text.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+  return words.filter((w) => said.has(w)).length >= Math.min(2, words.length);
+}
+
+/** A size ("640 sq ft") is wording a request uses too, so it is no advert sign for isOwnListingAdvert. */
+const SQ_FT = /\bsq\.?\s*f(?:t|eet)\b/gi;
+
+/**
+ * True when an ask is the listing's own advert come back as a request: the ask text has advert wording (any of it, even when
+ * asking words kept looksLikeAdvert false, but not a size alone), its budget is the listing's price in the same currency, and
+ * either its stated floor size is the listing's square feet or the text names the listing (its title or address). Pure. Automatch
+ * drops such a pair.
+ */
+export function isOwnListingAdvert(ask: Pick<AutomatchAsk, "text" | "budget" | "currency" | "floor">, l: Pick<Listing, "title" | "address" | "price" | "currency" | "squareFeet">): boolean {
+  const text = ask.text ?? "";
+  if (!ADVERT_WORDS.test(text.replace(SQ_FT, " ")) || !l.price || ask.budget == null) return false;
+  if (ask.budget !== l.price || ask.currency !== String(l.currency).toUpperCase()) return false;
+  const floor = listingFloorSqft(l);
+  const sameFloor = floor != null && (ask.floor?.min ?? ask.floor?.max) === floor;
+  return sameFloor || namesListing(text, l);
 }
 
 /**

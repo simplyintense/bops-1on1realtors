@@ -1,11 +1,13 @@
 import { digestRows, foldedAlertSiblings } from "./admin-digest.ts";
 import { parseRegion } from "./areas.ts";
 import {
-  alertKey,
   buildAutoMatchAlert,
   flagOn,
+  handlingRows,
+  indexAlertRows,
   requestAgeDays,
   type AlertBuildOpts,
+  type AlertIndex,
   type AlertInput,
   type AlertSentRow,
   type AutoMatchAlert,
@@ -58,7 +60,7 @@ export type SoftInput = AlertInput & { areaRelation?: "same" | "nearby"; sizeHol
 
 /** A softer-email record. "preview" went to the preview address only and does not count as sent. */
 export type SoftSentKind = "sent" | "preview" | "suppressed";
-export type SoftSentRow = { requestId: string; listingKey: string; at: string; kind: SoftSentKind };
+export type SoftSentRow = { requestId: string; listingKey: string; listingId?: string; at: string; kind: SoftSentKind };
 
 const postedOf = (r: SoftInput): string => r.ask.postedAt ?? r.ask.lastSeenAt;
 
@@ -113,10 +115,9 @@ export type SoftPlan = {
   alreadyStrong: AutoMatchAlert[];
 };
 
-/** The softer record that handles an alert: its own key, else the key under any post id it folds. A sent record wins. */
-function priorSoft(a: { requestId: string; listingKey: string; foldedPostIds?: string[] }, byKey: ReadonlyMap<string, SoftSentRow>): SoftSentRow | undefined {
-  const keys = [alertKey(a), ...(a.foldedPostIds ?? []).map((id) => alertKey({ requestId: id, listingKey: a.listingKey }))];
-  const found = keys.map((k) => byKey.get(k)).filter((r): r is SoftSentRow => r != null);
+/** The softer record that handles an alert: its own key, a folded post id's key, or its CRM listing id (handlingRows). A sent record wins. */
+function priorSoft(a: { requestId: string; listingKey: string; listingId?: string; foldedPostIds?: string[] }, idx: AlertIndex<SoftSentRow>): SoftSentRow | undefined {
+  const found = handlingRows(a, idx);
   return found.find((r) => r.kind === "sent") ?? found.find((r) => r.kind === "suppressed") ?? found[0];
 }
 
@@ -131,16 +132,15 @@ export function planSoftDispatch(
   strong: readonly AlertSentRow[],
   o: { live: boolean; preview: boolean },
 ): SoftPlan {
-  const byKey = new Map(soft.map((r) => [alertKey(r), r]));
-  const strongSent = new Set(strong.filter((r) => r.kind === "sent").map((r) => alertKey(r)));
+  const idx = indexAlertRows(soft);
+  const strongIdx = indexAlertRows(strong.filter((r) => r.kind === "sent"));
   const plan: SoftPlan = { send: [], preview: [], skip: [], alreadyStrong: [] };
   for (const a of alerts) {
-    const folded = [a.requestId, ...(a.foldedPostIds ?? [])];
-    if (folded.some((id) => strongSent.has(alertKey({ requestId: id, listingKey: a.listingKey })))) {
+    if (handlingRows(a, strongIdx).length) {
       plan.alreadyStrong.push(a);
       continue;
     }
-    const prev = priorSoft(a, byKey);
+    const prev = priorSoft(a, idx);
     if (o.preview) {
       if (prev) plan.skip.push(a);
       else plan.preview.push(a);

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { automatchPairs, type AutomatchAsk } from "../flow/automatch.ts";
+import { automatchPairs, reapplyPenalties, type AutomatchAsk } from "../flow/automatch.ts";
 import { liveCrmSeam } from "../flow/crm-seam.ts";
 import { LiveCrmSource } from "../flow/live-crm.ts";
-import { namedInListing, normPlace, PARENT_TAG_AREA, PlaceDirectory, placeAreaRelation, placesEnabled, tagsByListing, type PlaceRow, type PlaceTag } from "../flow/places.ts";
+import { namedInListing, normPlace, PlaceDirectory, placeAreaRelation, placesEnabled, tagsByListing, type PlaceRow, type PlaceTag } from "../flow/places.ts";
 import type { Listing } from "../flow/source.ts";
 import { Crm } from "../crm.ts";
 
@@ -75,7 +75,7 @@ test("relations: exact, parent tag, inside, region, outside, other island, inter
   assert.equal(rel("Atlantis", tags("moka")), null, "unknown ask: the old text rules decide");
 });
 
-test("automatchPairs with the list: exact 30, parent tag 25 (below exact), inside nearby 15, other island never", async () => {
+test("automatchPairs with the list: exact 30, parent tag nearby 15 (not the same area), inside nearby 15, other island never", async () => {
   const moka = LISTING({ id: "1384", area: "Moka", placeTags: tags("moka", ["maraval", "port-of-spain"]) });
   const maraval = LISTING({ id: "1285", area: "Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
   const tobago = LISTING({ id: "9", area: "Scarborough", placeTags: tags("scarborough") });
@@ -89,10 +89,46 @@ test("automatchPairs with the list: exact 30, parent tag 25 (below exact), insid
   const maravalAsk = await automatchPairs([ASK({ area: "Maraval" })], [moka, maraval], AREAS, NOW, null, DIR);
   const m = new Map(maravalAsk.map((p) => [p.listing.id, p]));
   assert.equal(m.get("1285")?.parts.area, 30);
-  assert.equal(m.get("1384")?.parts.area, PARENT_TAG_AREA);
-  assert.ok(PARENT_TAG_AREA < 30 && PARENT_TAG_AREA > 15);
-  assert.equal(m.get("1384")?.areaRelation, "same");
-  assert.match(m.get("1384")!.reason, /In Maraval \(listed in Moka\)/);
+  assert.equal(m.get("1384")?.parts.area, 15, "a Maraval ask vs a Moka listing (its parent tag) is nearby, as much as inside");
+  assert.equal(m.get("1384")?.areaRelation, "nearby");
+  assert.match(m.get("1384")!.reason, /Nearby: Moka is in Maraval/);
+});
+
+test("a city ask (Port of Spain) vs a listing tagged with a child place is nearby 15, not the same area", async () => {
+  const moka = LISTING({ id: "1384", area: "Moka", placeTags: tags("moka", ["maraval", "port-of-spain"]) });
+  const pairs = await automatchPairs([ASK({ area: "Port of Spain" })], [moka], AREAS, NOW, null, DIR);
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].areaRelation, "nearby");
+  assert.equal(pairs[0].parts.area, 15);
+  assert.match(pairs[0].reason, /Nearby: Moka is in Port of Spain/);
+});
+
+test("an exact place tag still scores the same area, 30, for a city ask on its own place", async () => {
+  const pos = LISTING({ id: "p", area: "Port of Spain", placeTags: tags("port-of-spain") });
+  const [pair] = await automatchPairs([ASK({ area: "Port of Spain" })], [pos], AREAS, NOW, null, DIR);
+  assert.equal(pair.areaRelation, "same");
+  assert.equal(pair.parts.area, 30);
+});
+
+test("the named override does not lift a descendant to 30 (Port of Spain ask, Maraval listing named 'Maraval, Port of Spain'); it still does for inside", async () => {
+  const maraval = LISTING({ id: "m", area: "Maraval", address: "Maraval, Port of Spain", placeTags: tags("maraval", ["port-of-spain"]) });
+  const [desc] = await automatchPairs([ASK({ area: "Port of Spain" })], [maraval], AREAS, NOW, null, DIR);
+  assert.equal(desc.parts.area, 15, "the address names the ancestor the ask is for: still a descendant expansion");
+  assert.equal(desc.areaRelation, "nearby");
+  const named = LISTING({ id: "n", area: "Maraval", title: "Moka Heights, Maraval", placeTags: tags("maraval", ["port-of-spain"]) });
+  const [inside] = await automatchPairs([ASK({ area: "Moka" })], [named], AREAS, NOW, null, DIR);
+  assert.equal(inside.parts.area, 30, "a Moka ask on a Maraval-tagged listing whose title names Moka: same area, as before");
+});
+
+test("a region-only ask is capped at 74 even with every other part full, and stays capped after reapplyPenalties", async () => {
+  const full = LISTING({ id: "r", area: "Moka", placeTags: tags("moka", ["maraval"]) });
+  const [pair] = await automatchPairs([ASK({ area: "North West" })], [full], AREAS, NOW, null, DIR);
+  assert.equal(pair.parts.area, 20, "the region's points, not a place's");
+  assert.equal(pair.score, 74, "every other part is full, so the cap is what holds it below strong");
+  assert.match(pair.reason, /region only, cannot reach a strong match/);
+  assert.equal(pair.penalty?.cap, 74);
+  const [again] = reapplyPenalties([{ ...pair, score: 100 }]);
+  assert.equal(again.score, 74, "a later rescore that lifts the pair back up is capped again");
 });
 
 test("automatchPairs without the list (flag off) scores exactly as before, tags or not", async () => {

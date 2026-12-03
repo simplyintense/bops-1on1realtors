@@ -456,6 +456,31 @@ Node helpers live in `realty/node/periskope-store.ts` and `realty/node/periskope
 store, outbox, staff functions). The staff routes are `/api/intake/periskope/consent` and
 `/api/intake/periskope/opt-out`.
 
+### Before a flag flip or bulk re-tag
+
+Run the Auto-Match alert dry run before any data flag is flipped (`DESK_CONTROLLED_PLACES`, `AUTOMATCH_ALERT_ENABLED`, ...)
+or any bulk CRM re-tag. It reads the CRM and the search store, sends nothing and writes to no alert store; its only write
+is the snapshot file. Take the snapshot before the change, then diff after it, with the settings the change will leave:
+
+```sh
+npm run realty:automatch-alert-dry-run -- --snapshot before.json
+# flip the flag or run the re-tag, then:
+DESK_CONTROLLED_PLACES=1 npm run realty:automatch-alert-dry-run -- --diff before.json
+```
+
+On Fly, run it as user `bops` (never as root, so no root-owned files are left), with the snapshot on the volume: a flag
+flip through `flyctl secrets` restarts the machine and clears `/tmp`. Delete the snapshot when done.
+
+```sh
+flyctl machine exec <machine-id> -a bop-1on1realtors "gosu bops sh -c 'cd /app && node --experimental-strip-types --no-warnings realty/cli/automatch-alert-dry-run.ts --snapshot /app/.data/automatch-alert-before.json'"
+# flip the flag or run the re-tag, then:
+flyctl machine exec <machine-id> -a bop-1on1realtors "gosu bops sh -c 'cd /app && node --experimental-strip-types --no-warnings realty/cli/automatch-alert-dry-run.ts --diff /app/.data/automatch-alert-before.json; rm -f /app/.data/automatch-alert-before.json'"
+```
+
+The diff prints the counts before and after and the would-alert pairs that are new (one `+` line each) and dropped (`-`).
+Exit code 2 means new would-alert pairs: stop the runbook and review them before going on. A snapshot is never overwritten,
+and the run stops without writing when the CRM isn't read.
+
 ### Consent
 
 Staff post the group's WhatsApp notice by hand. Bops never posts into a group. A group's messages are

@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MemoryAreaResolver, type AreaResolver } from "../flow/areas.ts";
-import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, kindMismatchPenalty, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
+import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, isOwnListingAdvert, kindMismatchPenalty, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
 import { findInterest } from "../extract.ts";
 import { CRM_NOT_CONNECTED_TEXT, CRM_UNREACHABLE_TEXT, liveCrmSeam, NOT_CONNECTED, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
-import { matchOurListings, type LiveRequest } from "../flow/live-match.ts";
+import { categoryOfListing, fitsOurListing, matchOurListings, type LiveRequest } from "../flow/live-match.ts";
+import { typeOfTitle } from "../flow/listing-title.ts";
 import type { Listing } from "../flow/source.ts";
 import { loadAutomatch, staffAutomatch } from "../node/automatch.ts";
 import { SEARCH_DB } from "../node/search-store.ts";
@@ -247,6 +248,15 @@ const ADVERTS = [
   "Older home for sale in Petit Valley. Needs upgrades.  $2.3M Ono.",
   // A long advert that says "seeking" well past the start (its pitch to buyers), not up front as a request does.
   "Camelot Unit 23 Limited\nCamelot Townhouses, North Valsayn\nPrice: $2.95M\n\nLocated within a secure, gated compound in the desirable North Valsayn area, this well-appointed townhouse offers comfort, functionality, and thoughtful upgrades throughout.\n\nProperty Highlights:\n* 3 spacious bedrooms\n\nA great opportunity for homeowners or investors seeking a centrally located property.",
+  // Adverts that read as asks today: the headline is the advert, and the body's "seeking", "looking for" and "requires" are its pitch.
+  "🏢 CORPORATE HOUSING OPPORTUNITY | OCEAN PARK, CARENAGE 🌊\n\nPREMIUM ACCOMMODATION FOR CORPORATE CLIENTS, EXPATRIATES & EXECUTIVE TEAMS\n\nAn exceptional opportunity for companies seeking quality, fully furnished accommodation for expatriate personnel, senior executives and corporate teams.\n\nThis offering comprises THREE FULLY SELF-CONTAINED APARTMENTS",
+  "SOFT COMMERCIAL / PROFESSIONAL / OFFICE SPACE FOR RENT\n\n📍 Early, Saddle Road, Maraval\n\nLooking for a well-located space for your business or professional practice? This 640 sq. ft. space is an excellent opportunity for businesses seeking a convenient and professional setting in Maraval.\n\n✨ Property Highlights:\n📐 640 sq. ft.\n📍 Early, Saddle Road, Maraval\n💰 $7,500 per month",
+  "*BAYSIDE TOWERS – Commercial rental.*\nSecure ground floor location of Bayside Towers! \n923 sq. ft. of floor space. \nOpportunity for entrepreneurs. looking to establish their business.\n*$9,000 per month.*",
+  "*Dow Village, Couva | Income-Generating Fixer-Upper For Sale: TTD$5.9M*\nMulti-unit property on ~9,100 sq. ft. with main house, townhouses, and apartments—strong income potential and excellent main road visibility.\nRequires renovation but offers significant upside for investors seeking a value-add opportunity.",
+  "✨ YOUR HOME AWAY FROM HOME – FLEXIBLE RENTAL ACCOMMODATION\n\n📍 Woodford Street, Port of Spain\n\nLife may be in transition, but your comfort doesn't have to be.\n\nAre you renovating your home, searching for your dream property or simply in need of somewhere comfortable to stay during a transitional period?",
+  "Santa Cruz 2 bedroom 2 bathroom Apartments for Rent\n\nLooking for a beautiful, comfortable and modern place to call home? We have 2 brand-new apartments available for rent!\n\n✨ Apartment Features:\nSpacious private patio",
+  // A rhetorical question in the body of an advert: the headline has no advert wording, the body's "for sale" does.
+  "Spacious 3 bed townhouse in Maraval\nLooking for a new home? It is for sale at TT$3M.",
 ];
 const REQUESTS = [
   "Good Morning \nAny 2 bedroom Bayside Towers for sale.?",
@@ -260,6 +270,12 @@ const REQUESTS = [
   "Hi All\nAny La Fontaine units for rent up to $20,000.",
   "Any *commercial* land for sale in and around Aranguez and El Socorro?\n *Minimum* 15,000 sft\nBudget (market price)",
   "🏡 *URGENT RENTAL REQUIREMENT – WEST TRINIDAD*\n\nPROPERTY REQUIREMENTS:\n\n📍 *Location: West Trinidad ONLY*\n\n🛏️ 3 Bedrooms\n\n🛋️ Semi-furnished",
+  "🏡 SALE SEARCH | VICTORIA KEYES\n\nLooking to purchase a 2- or 3-bedroom apartment.\n\n💰 Budget -TT$1.9 million\n\n📩 Kindly send any available options with photos and the asking price.",
+  "Good Morning \nAny 2 bedroom Bayside Towers for sale.?",
+  "Anyone has this building on the Diego Martin main road for sale?",
+  "Looking for office space for rent in Maraval, 600-800 sq ft, budget 8k",
+  "Client looking for a 3 bed house for rent in Westmoorings, pool preferred",
+  "RENTAL SEARCH: 2 bed apartment, Woodbrook, TT$8k",
 ];
 
 test("an advert is detected: each real advert reads as an advert", () => {
@@ -276,6 +292,29 @@ test("askOf: an advert demand row is not an ask; a request row with the same pla
   const row = { id: "adv", area: "Petit Valley", development: null, beds: null, price: 2_300_000, currency: "TTD", type: "house", listingType: "sale", lastSentAt: ago(1) };
   assert.equal(askOf({ ...row, originalText: ADVERTS[6] }), null);
   assert.ok(askOf({ ...row, originalText: REQUESTS[5] }));
+});
+
+test("a rhetorical question is not asking wording: an advert's 'Looking for a new home?' is pitch, a request's own question is not", () => {
+  assert.equal(looksLikeAdvert("Hi all\nLooking for a 2 bed for sale in Maraval? Budget TT$2M."), false, "the message's first question is the request");
+  assert.equal(looksLikeAdvert("Looking for a 2 bed for sale in Maraval? Budget TT$2M, ready to view."), false, "the first sentence is never read as rhetorical");
+});
+
+// The listing the advert "Early, Saddle Road, Maraval" is for, as the CRM has it (price and floor as the advert states them).
+const EARLY_LISTING = (over: Partial<Listing> = {}): Listing => LISTING({ id: "early", title: "Early Maraval - Office/ Studio Space For Rent", listingType: "rent", area: "Maraval", price: 7500, currency: "TTD", squareFeet: 640, ...over });
+const EARLY_ADVERT = "SOFT COMMERCIAL / PROFESSIONAL / OFFICE SPACE FOR RENT\n\n📍 Early, Saddle Road, Maraval\n\nLooking for a well-located space for your business or professional practice? This 640 sq. ft. space is an excellent opportunity for businesses seeking a convenient and professional setting in Maraval.\n\n✨ Property Highlights:\n📐 640 sq. ft.\n📍 Early, Saddle Road, Maraval\n💰 $7,500 per month";
+
+test("isOwnListingAdvert: the advert for a listing, stored as an ask, is that listing's own advert; a genuine request is not", () => {
+  const own = ASK({ id: "own", text: EARLY_ADVERT, area: "Maraval", beds: null, budget: 7500, currency: "TTD", listingType: "rent", type: "office" });
+  assert.equal(isOwnListingAdvert(own, EARLY_LISTING()), true, "same budget, and the text names Early and Maraval");
+  assert.equal(isOwnListingAdvert({ ...own, floor: { min: 640, max: null } }, EARLY_LISTING({ title: "Maraval office", address: null })), true, "same budget and the stated floor is the listing's 640 sq ft");
+  assert.equal(isOwnListingAdvert({ ...own, text: "Woodbrook office for rent, 7500" }, EARLY_LISTING()), false, "the same budget but neither the floor nor the place is named");
+
+  const request = ASK({ id: "req", text: "Looking for office space for rent in Maraval, 600-800 sq ft, budget 7500 TTD", area: "Maraval", beds: null, budget: 7500, currency: "TTD", listingType: "rent", type: "office", floor: { min: 600, max: 800 } });
+  assert.equal(isOwnListingAdvert(request, EARLY_LISTING()), false, "a genuine request with the same budget is not the listing's own advert");
+
+  assert.equal(isOwnListingAdvert({ ...own, budget: 8000 }, EARLY_LISTING()), false, "another budget is another listing");
+  assert.equal(isOwnListingAdvert({ ...own, currency: "USD" }, EARLY_LISTING()), false, "the same figure in another currency is not the same price");
+  assert.equal(isOwnListingAdvert({ ...own, text: "Looking for a Maraval office, budget 7500" }, EARLY_LISTING()), false, "no advert wording at all: a request");
 });
 
 test("findInterest: stand alone, standalone, single family and detached are houses; flat style and bungalow style are not apartments", () => {
@@ -651,8 +690,10 @@ test("a floor with no ceiling is an unknown budget: no price points and 'no budg
 test("a region asked for by name is 20 area points for a listing in it; a named place is 30, and the reason says which", () => {
   const inRegion = scoreOf({ area: "North West" }, {});
   assert.equal(inRegion.parts.area, 20);
-  assert.equal(inRegion.score, 90);
+  assert.equal(inRegion.parts.price + inRegion.parts.beds + inRegion.parts.saleRent + inRegion.parts.kind + inRegion.parts.recency, 70, "every other part is full");
+  assert.equal(inRegion.score, 74, "a region-only ask is capped below strong (REGION_ONLY_SCORE_CAP), so 90 becomes 74");
   assert.match(inRegion.reason, /^In region \(North West\), /);
+  assert.match(inRegion.reason, /region only, cannot reach a strong match/);
   assert.equal(scoreOf({ area: "Westmoorings" }, {}).parts.area, 30);
   assert.match(scoreOf({ area: "Westmoorings" }, {}).reason, /^Same area \(Westmoorings\), /);
   assert.equal(scoreOf({ area: "Central locations" }, {}).parts.area, 30, "the Central group is a named group, not a region");
@@ -733,4 +774,127 @@ test("area lookups: each name is resolved once, a few at a time, and the pairs a
   assert.ok(got.length > 0);
   assert.ok([...calls.values()].every((n) => n === 1), "each name once");
   assert.ok(peak > 1 && peak <= AREA_LOOKUPS_AT_ONCE, `peak ${peak}`);
+});
+
+test("the kind check reads the CRM style when the title names no kind: a house-only or standalone ask against apartment-townhouse is penalised, an apartment or townhouse ask is not", () => {
+  const style = LISTING({ title: "5 bed, Glencoe", style: "apartment-townhouse", listingType: "sale", area: "Glencoe", beds: 5, price: 2_300_000 });
+  const houseOnly = kindMismatchPenalty(GLENCOE_HOUSE_ASK(), style);
+  assert.equal(houseOnly.points, 30);
+  assert.equal(houseOnly.text, "asked for a house only, listing is an apartment or townhouse");
+  const standalone = ASK({ text: "*SALE SEARCH*\nStand alone house only\n3-4 bedrooms", area: "Glencoe", beds: 3, bedsMax: 4, type: "house", listingType: "sale" });
+  assert.equal(kindMismatchPenalty(standalone, style).points, 30);
+  assert.equal(kindMismatchPenalty(ASK({ text: "Looking for a 3 bedroom apartment in Glencoe", type: "apartment", area: "Glencoe" }), style).points, 0);
+  assert.equal(kindMismatchPenalty(ASK({ text: "Looking for a 3 bedroom townhouse in Glencoe", type: "townhouse", area: "Glencoe" }), style).points, 0);
+  const s = scorePair(GLENCOE_HOUSE_ASK(), style, { areaRelation: "same", now: NOW });
+  assert.equal(s.score, totalScore(s.parts) - 30);
+  assert.match(s.reason, /asked for a house only, listing is an apartment or townhouse/);
+});
+
+test("the kind check: no style (or an empty one) is today's behaviour, and a title that names a kind wins over the style", () => {
+  const plain = LISTING({ title: "5 bed, Glencoe", listingType: "sale", area: "Glencoe", beds: 5 });
+  assert.equal(kindMismatchPenalty(GLENCOE_HOUSE_ASK(), plain).points, 0);
+  assert.equal(kindMismatchPenalty(GLENCOE_HOUSE_ASK(), { ...plain, style: null }).points, 0);
+  const titledTownhouse = LISTING({ title: "5 bed townhouse, Glencoe", style: "apartment-townhouse", listingType: "sale", area: "Glencoe", beds: 5 });
+  assert.equal(kindMismatchPenalty(GLENCOE_HOUSE_ASK(), titledTownhouse).points, 0, "the title says townhouse");
+});
+
+test("the kind check: a house style is a house, so an apartment-only ask against it is penalised (30), and a house-only ask is not", () => {
+  const house = LISTING({ title: "3 bed, Westmoorings", style: "house" });
+  const apartmentOnly = ASK({ text: "Looking for a 2 bedroom apartment in Westmoorings", type: "apartment" });
+  const s = kindMismatchPenalty(apartmentOnly, house);
+  assert.equal(s.points, 30);
+  assert.equal(s.text, "asked for an apartment, listing is a house");
+  assert.equal(kindMismatchPenalty(GLENCOE_HOUSE_ASK(), { ...house, title: "3 bed, Glencoe" }).points, 0);
+});
+
+test("a penthouse title is an apartment: a house-only ask against a penthouse is penalised", () => {
+  assert.equal(typeOfTitle("La Fontaine penthouse, Westmoorings"), "apartment");
+  const penthouse = LISTING({ title: "3 bed penthouse, Glencoe", listingType: "sale", area: "Glencoe", beds: 3 });
+  assert.equal(kindMismatchPenalty(GLENCOE_HOUSE_ASK(), penthouse).points, 30);
+});
+
+test("the category: CRM style then usage decide the kind check (commercial or residential asks are excluded); only when both are empty do the title and kind rules decide", () => {
+  const commercialAsk = REQ({ propertyType: "commercial" });
+  const residentialAsk = REQ({ propertyType: "apartment" });
+  const apartment = LISTING({ title: "2 bed apartment, Westmoorings", listingType: "sale" });
+  assert.equal(fitsOurListing(commercialAsk, { ...apartment, usage: "residential" }), false, "usage residential is a hard exclude for a commercial ask");
+  assert.equal(fitsOurListing(commercialAsk, { ...apartment, usage: "commercial" }), true);
+  assert.equal(fitsOurListing(commercialAsk, { ...apartment, usage: "agricultural" }), false, "agricultural is land");
+  assert.equal(fitsOurListing(residentialAsk, { ...apartment, usage: "commercial" }), false, "usage commercial is a hard exclude for a residential ask");
+  assert.equal(fitsOurListing(residentialAsk, { ...apartment, usage: "residential" }), true);
+  assert.equal(fitsOurListing(commercialAsk, { ...apartment, usage: null }), false, "usage empty: the title says residential");
+  const office = LISTING({ title: "Office, Westmoorings", listingType: "sale" });
+  assert.equal(fitsOurListing(commercialAsk, office), true, "usage empty: the title says office, as before");
+  assert.equal(fitsOurListing(commercialAsk, { ...office, style: "warehouse", usage: "residential" }), true, "style warehouse is commercial");
+  assert.equal(categoryOfListing({ ...apartment, style: "land" }), "land");
+  assert.equal(categoryOfListing({ ...apartment, style: "venue", usage: "residential" }), "commercial");
+  assert.equal(categoryOfListing({ ...apartment, style: "house", usage: null }), "residential", "house gives no category: the title rules");
+  assert.equal(categoryOfListing({ ...apartment, usage: "agricultural" }), "land");
+  assert.equal(categoryOfListing({ ...apartment, style: null, usage: null }), "residential");
+});
+
+const REQ = (over: Partial<LiveRequest> = {}): LiveRequest => ({
+  intent: "buy",
+  area: "Westmoorings",
+  beds: null,
+  propertyType: "apartment",
+  priceMin: null,
+  priceMax: null,
+  currency: "TTD",
+  monthly: false,
+  ...over,
+});
+
+/** The features test asks: a residential apartment ask with the feature words in its text. */
+const FEAT_ASK = (text: string, over: Partial<AutomatchAsk> = {}) => ASK({ text: `Looking for a 2 bed apartment in Westmoorings, ${text}`, type: "apartment", ...over });
+
+test("features: a named feature the listing has adds 3, one it lacks takes 5 off, with the reasons; the part is in the score", () => {
+  const ask = FEAT_ASK("with a pool and gym");
+  const s = scorePair(ask, LISTING({ features: ["pool"] }), { areaRelation: "same", now: NOW });
+  assert.equal(s.parts.features, -2, "pool +3, gym -5");
+  assert.match(s.reason, /has pool, no gym listed/);
+  assert.equal(s.score, totalScore(s.parts));
+  const both = scorePair(ask, LISTING({ features: ["pool", "gym"] }), { areaRelation: "same", now: NOW });
+  assert.equal(both.parts.features, 6);
+  assert.equal(both.score, totalScore(both.parts));
+  assert.ok(both.score > s.score);
+});
+
+test("features: a listing with no features list (or an empty one) is unchanged, and so is an ask that names none", () => {
+  const ask = FEAT_ASK("with a pool and gym");
+  const plain = scorePair(ask, LISTING(), { areaRelation: "same", now: NOW });
+  assert.equal(plain.parts.features, undefined);
+  assert.doesNotMatch(plain.reason, /listed|has pool/);
+  assert.equal(scorePair(ask, LISTING({ features: [] }), { areaRelation: "same", now: NOW }).score, plain.score);
+  const noNamed = FEAT_ASK("close to the shops");
+  const withList = scorePair(noNamed, LISTING({ features: ["pool"] }), { areaRelation: "same", now: NOW });
+  assert.equal(withList.parts.features, undefined, "the ask names no feature");
+  assert.equal(withList.score, scorePair(noNamed, LISTING(), { areaRelation: "same", now: NOW }).score);
+});
+
+test("features: the hits are capped at 6 and the misses at 10; the score stays 0 to 100 and a feature never excludes", () => {
+  const ask = FEAT_ASK("with a pool, gym, garden and balcony");
+  const all = scorePair(ask, LISTING({ features: ["pool", "gym", "garden", "balcony"] }), { areaRelation: "same", now: NOW });
+  assert.equal(all.parts.features, 6, "four hits would be 12; capped at 6");
+  assert.ok(all.score >= 0 && all.score <= 100);
+  const none = scorePair(ask, LISTING({ features: ["security"] }), { areaRelation: "same", now: NOW });
+  assert.equal(none.parts.features, -10, "four misses would be 20; capped at 10");
+  assert.equal(none.score, Math.max(0, totalScore(none.parts)));
+  assert.equal(fitsOurListing(REQ({ propertyType: "apartment", beds: 2 }), LISTING({ features: ["security"], listingType: "sale" })), true, "features never exclude");
+});
+
+test("features: a feature the ask names with 'security deposit' is not security; security alone is", () => {
+  const deposit = FEAT_ASK("one month security deposit");
+  assert.equal(scorePair(deposit, LISTING({ features: ["gym"] }), { areaRelation: "same", now: NOW }).parts.features, undefined);
+  const secure = FEAT_ASK("with 24 hour security");
+  assert.equal(scorePair(secure, LISTING({ features: ["gym"] }), { areaRelation: "same", now: NOW }).parts.features, -5);
+});
+
+test("features: office space counts for a residential ask only; the pet, parking and appliance phrases count", () => {
+  const home = ASK({ text: "Need a 2 bed apartment with a home office", type: "apartment" });
+  assert.equal(scorePair(home, LISTING({ features: ["gym"] }), { areaRelation: "same", now: NOW }).parts.features, -5);
+  const commercial = ASK({ text: "Need office space in Westmoorings", type: "commercial", beds: null });
+  assert.equal(scorePair(commercial, LISTING({ features: ["gym"] }), { areaRelation: "same", now: NOW }).parts.features, undefined);
+  const pets = FEAT_ASK("pets allowed, parking and kitchen appliances");
+  assert.equal(scorePair(pets, LISTING({ features: ["pet_friendly", "parking_spaces", "kitchen_apps"] }), { areaRelation: "same", now: NOW }).parts.features, 6);
 });

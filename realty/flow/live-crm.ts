@@ -38,7 +38,7 @@ const BUNDLE_TABLES = ["properties", "property_agents", "images", "locations"];
 const PROPERTY_COLS = [
   "id", "title", "price", "currency", "listing_type", "furnished_status", "address", "city", "region",
   "property_type", "bedrooms", "bathrooms", "square_feet", "lot_size", "features", "url", "google_maps_url",
-  "neighborhood", "hoa_fees", "property_taxes", "status", "slug", "show_on_website", "price_ttd_equiv",
+  "neighborhood", "hoa_fees", "property_taxes", "status", "slug", "show_on_website", "price_ttd_equiv", "style", "usage", "deal",
 ].join(",");
 /**
  * The same columns plus the structured lot size (lot_size_value, lot_size_unit), read only. A CRM without those columns refuses the
@@ -198,15 +198,16 @@ export class LiveCrmSource implements CrmSource {
   }
 
   private async loadBundle(): Promise<Bundle> {
-    const [propsOrNull, linksOrNull, imagesOrNull, locationsOrNull] = await Promise.all([
+    const [propsOrNull, linksOrNull, imagesOrNull, locationsOrNull, featuresOrNull] = await Promise.all([
       this.soft("properties", () => this.readProperties()),
       // A join table may have no id column, so it pages by its own key instead of readAll's id.asc.
       this.soft("property_agents", () => this.pages("property_agents", "property_id,agent_id", "property_id.asc,agent_id.asc")),
       this.soft("images", () => this.crm.readAll("images", "property_id")),
       this.soft("locations", () => this.pages("locations", "property_id,address,google_maps_url", "property_id.asc")),
+      this.soft("listing_features", () => this.pages("listing_features", "property_id,feature_code", "property_id.asc,feature_code.asc")),
     ]);
 
-    const [props, links, images, locations] = [propsOrNull ?? [], linksOrNull ?? [], imagesOrNull ?? [], locationsOrNull ?? []];
+    const [props, links, images, locations, featureRows] = [propsOrNull ?? [], linksOrNull ?? [], imagesOrNull ?? [], locationsOrNull ?? [], featuresOrNull ?? []];
     // Controlled places (flag on): the list and each listing's tags. A refused or missing table is no tags, never a failed read.
     const placeData = this.places ? await this.loadPlaces() : null;
     this.directory = placeData?.directory ?? null;
@@ -223,13 +224,20 @@ export class LiveCrmSource implements CrmSource {
     }
     const loc = new Map<string, Row>();
     for (const r of locations) if (r.property_id != null && !loc.has(String(r.property_id))) loc.set(String(r.property_id), r);
+    const featureCodes = new Map<string, string[]>();
+    for (const r of featureRows) {
+      const code = str(r.feature_code);
+      if (r.property_id == null || !code) continue;
+      const key = String(r.property_id);
+      featureCodes.set(key, [...(featureCodes.get(key) ?? []), code]);
+    }
 
     const listings: Listing[] = [];
     const agentAreas = new Map<number, Set<string>>();
     const agentTypes = new Map<number, Set<ListingType>>();
     for (const r of props) {
       const agentId = agentOf.get(String(r.id)) ?? 0;
-      const l = toListing(r, agentId, photos.get(String(r.id)) ?? 0, loc.get(String(r.id)));
+      const l = toListing(r, agentId, photos.get(String(r.id)) ?? 0, loc.get(String(r.id)), featureCodes.get(String(r.id)) ?? null);
       if (l && placeData) {
         const tags = placeData.tags.get(l.id);
         const primary = tags ? primaryPlaceName(placeData.directory, tags) : null;
@@ -333,9 +341,10 @@ export class LiveCrmSource implements CrmSource {
   }
 }
 
-function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undefined): Listing | null {
+function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undefined, featureCodes: string[] | null): Listing | null {
   const propertyKind = propertyKindFromCrm(str(r.listing_type), str(r.property_type)) ?? undefined;
-  let listingType = listingTypeFromCrm(str(r.listing_type));
+  // The CRM's deal (buy or rent) decides sale or rent when it is set; else the listing_type as it always was.
+  let listingType = listingTypeOfDeal(str(r.deal)) ?? listingTypeFromCrm(str(r.listing_type));
   if (!listingType) {
     // No usable rent/sale type: keep land and commercial (as sale), skip anything else rather than guess.
     if (propertyKind === "land" || propertyKind === "commercial") listingType = "sale";
@@ -374,6 +383,9 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
     furnishingFlexible: listingIsFurnishingFlexible({ furnishing: str(r.furnished_status), amenities: amenities.length ? amenities : null }),
     viewingArrangements: null,
     photoCount,
+    style: str(r.style),
+    usage: str(r.usage),
+    features: featureCodes,
   };
 }
 
@@ -384,10 +396,18 @@ export function listingTypeFromCrm(v: string | null): ListingType | null {
   return null;
 }
 
+/** The CRM's deal as a listing type: buy is sale, rent is rent; anything else (or null) is null, so listing_type decides. */
+export function listingTypeOfDeal(v: string | null): ListingType | null {
+  const t = (v ?? "").trim().toLowerCase();
+  if (t === "buy") return "sale";
+  if (t === "rent") return "rent";
+  return null;
+}
+
 export function statusOf(v: unknown): Listing["status"] {
   const s = (str(v) ?? "").toLowerCase().replace(/[-_\s]+/g, " ");
   if (["sold", "rented", "let"].includes(s)) return "sold";
-  if (["withdrawn", "unavailable", "off market", "on hold", "under offer", "under contract"].includes(s)) return "withdrawn";
+  if (["withdrawn", "unavailable", "off market", "on hold", "under offer", "under contract", "inactive", "draft", "archived", "expired", "hidden"].includes(s)) return "withdrawn";
   return "active";
 }
 

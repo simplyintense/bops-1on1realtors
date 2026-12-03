@@ -135,7 +135,28 @@ export const categoryOfRequest = (t: string | null, beds?: number | null): Categ
  */
 const LAND_TITLE = /\b(land|lots?|acres?)\b/i;
 const COMMERCIAL_TITLE = /\b(storage|warehouse|office|commercial|retail|shop|bond)\b/i;
+/** The CRM's style as a category: land, or commercial for the office, warehouse and venue styles. house and apartment-townhouse give none. */
+const STYLE_CATEGORY = new Map<string, Category>([
+  ["land", "land"],
+  ["office-building", "commercial"],
+  ["office-space", "commercial"],
+  ["warehouse", "commercial"],
+  ["venue", "commercial"],
+]);
+/** The CRM's usage as a category: residential, commercial, or agricultural (land). */
+const USAGE_CATEGORY = new Map<string, Category>([
+  ["residential", "residential"],
+  ["commercial", "commercial"],
+  ["agricultural", "land"],
+]);
+/**
+ * A listing's category for the kind check (fitsOurListing, automatch's kind part). The CRM's style, then its usage, decide when either
+ * gives one (so usage is a hard exclude against a commercial or residential ask). When neither gives one (a house style with no usage,
+ * or both empty), the CRM's kind and the title decide, as before. Desk live matching and Auto-Match both read this.
+ */
 export const categoryOfListing = (l: Listing): Category => {
+  const fromCrm = (l.style ? STYLE_CATEGORY.get(l.style) : undefined) ?? (l.usage ? USAGE_CATEGORY.get(l.usage) : undefined);
+  if (fromCrm) return fromCrm;
   if (l.propertyKind === "land" || l.propertyKind === "commercial") return l.propertyKind;
   if (LAND_TITLE.test(l.title)) return "land";
   if (COMMERCIAL_TITLE.test(l.title)) return "commercial";

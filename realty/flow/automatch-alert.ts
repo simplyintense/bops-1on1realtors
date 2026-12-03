@@ -144,6 +144,8 @@ export type AutoMatchAlert = {
   html: string;
   requestId: string;
   listingKey: string;
+  /** The CRM listing id, when the pair has one: a record under it counts as handled whatever the listingKey (url or title) is now. */
+  listingId?: string;
   /** Every post id the row folds (its representative's included): a sent or suppressed record under any of them counts as handled. */
   foldedPostIds?: string[];
   /** Readable E.164-style number, or null when none is usable. */
@@ -307,6 +309,7 @@ export function alertAllowlist(env: Env = {}): string[] {
   return parseAddressList(env[ALERT_ALLOWLIST_FLAG]);
 }
 
+// WARNING: before this flag (or any data flag, or a bulk CRM re-tag) is flipped, run the alert dry run: realty/cli/automatch-alert-dry-run.ts, --snapshot before, --diff after (docs/1on1-realtors.md, "Before a flag flip or bulk re-tag").
 export function alertEnabled(env: Env = {}): boolean {
   return flagOn(env[ALERT_ENABLED_FLAG]);
 }
@@ -604,6 +607,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     html: renderHtml(view),
     requestId,
     listingKey: r.listingKey,
+    ...listingIdPart(r.listing.id),
     foldedPostIds: r.foldedPostIds ?? [requestId],
     phoneText,
     tel,
@@ -744,18 +748,52 @@ export function alertTextFromHtml(html: string): string {
 export type AlertSentKind = "sent" | "suppressed";
 
 /** A persisted key so each match is emailed at most once (realty store: automatch-alert-sent.jsonl). */
-export type AlertSentRow = { requestId: string; listingKey: string; at: string; kind: AlertSentKind };
+export type AlertSentRow = { requestId: string; listingKey: string; listingId?: string; at: string; kind: AlertSentKind };
 
 export const alertKey = (r: { requestId: string; listingKey: string }): string => `${r.requestId}|${r.listingKey}`;
 
+/** The listing id as a record field, or nothing: a row with no CRM id keeps the shape it always had. */
+export const listingIdPart = (id: string | null | undefined): { listingId?: string } => (id ? { listingId: id } : {});
+
+/** The CRM id in an older record's url key (…/property/<slug>-1179 or …/listing/1179), so rows written before listingId still match. */
+export function listingIdOfKey(key: string): string | undefined {
+  return /^url:.*(?:\/listing\/|-)(\d+)\/?$/.exec(key)?.[1];
+}
+
+/** A record's lookups: by its key, and by its request and CRM listing id (only rows written with a listing id). */
+export type AlertIndex<T> = { byKey: Map<string, T>; byListing: Map<string, T[]> };
+
+export function indexAlertRows<T extends { requestId: string; listingKey: string; listingId?: string }>(rows: readonly T[]): AlertIndex<T> {
+  const byKey = new Map<string, T>();
+  const byListing = new Map<string, T[]>();
+  for (const r of rows) {
+    byKey.set(alertKey(r), r);
+    const id = r.listingId ?? listingIdOfKey(r.listingKey);
+    const k = `${r.requestId}|${id}`;
+    if (id) byListing.set(k, [...(byListing.get(k) ?? []), r]);
+  }
+  return { byKey, byListing };
+}
+
 /**
- * The persisted record that handles an alert: its own key, else the key under any post id it folds (a repost that was the
- * representative before, so a changed representative is not emailed again for the same listing). A sent record wins over a
- * suppressed one.
+ * The persisted records that handle an alert: its own key and each folded post id's key (a repost that was the representative
+ * before, so a changed representative is not emailed again for the same listing), and, when the alert has a CRM listing id, any
+ * record for the same request (or a folded post) and that listing id, whatever its listingKey. The listing id catches a listing
+ * whose url came or went (the key flips from url: to title:). A row with no listing id matches by key only, as it always did.
  */
-function priorOf(a: { requestId: string; listingKey: string; foldedPostIds?: string[] }, byKey: ReadonlyMap<string, AlertSentRow>): AlertSentRow | undefined {
-  const keys = [alertKey(a), ...(a.foldedPostIds ?? []).map((id) => alertKey({ requestId: id, listingKey: a.listingKey }))];
-  const found = keys.map((k) => byKey.get(k)).filter((r): r is AlertSentRow => r != null);
+export function handlingRows<T extends { requestId: string; listingKey: string; listingId?: string }>(
+  a: { requestId: string; listingKey: string; listingId?: string; foldedPostIds?: string[] },
+  idx: AlertIndex<T>,
+): T[] {
+  const ids = [a.requestId, ...(a.foldedPostIds ?? [])];
+  const found = ids.map((id) => idx.byKey.get(alertKey({ requestId: id, listingKey: a.listingKey }))).filter((r): r is T => r != null);
+  if (a.listingId) for (const id of ids) found.push(...(idx.byListing.get(`${id}|${a.listingId}`) ?? []));
+  return found;
+}
+
+/** The persisted record that handles an alert: a sent record wins over a suppressed one. See handlingRows. */
+function priorOf(a: { requestId: string; listingKey: string; listingId?: string; foldedPostIds?: string[] }, idx: AlertIndex<AlertSentRow>): AlertSentRow | undefined {
+  const found = handlingRows(a, idx);
   return found.find((r) => r.kind === "sent") ?? found[0];
 }
 
@@ -780,14 +818,14 @@ export function planAlertDispatch(
   sent: readonly AlertSentRow[],
   o: { enabled: boolean; sendExisting: boolean; holdKeys?: ReadonlySet<string> },
 ): AlertPlan {
-  const byKey = new Map(sent.map((r) => [alertKey(r), r]));
+  const idx = indexAlertRows(sent);
   const hold = o.holdKeys ?? new Set<string>();
   const send: AutoMatchAlert[] = [];
   const suppress: AutoMatchAlert[] = [];
   const skip: AutoMatchAlert[] = [];
   const hasBaseline = sent.length > 0;
   for (const a of alerts) {
-    const prev = priorOf(a, byKey);
+    const prev = priorOf(a, idx);
     if (prev?.kind === "sent") {
       skip.push(a);
       continue;
@@ -823,14 +861,14 @@ export function planOneShotSend(
   sent: readonly AlertSentRow[],
   o: { reviewKeys?: ReadonlySet<string> } = {},
 ): AutoMatchAlert[] {
-  const byKey = new Map(sent.map((r) => [alertKey(r), r]));
+  const idx = indexAlertRows(sent);
   const review = o.reviewKeys ?? new Set<string>();
   const out: AutoMatchAlert[] = [];
   const seen = new Set<string>();
   for (const a of alerts) {
     const key = alertKey(a);
     if (seen.has(key)) continue;
-    const prev = priorOf(a, byKey);
+    const prev = priorOf(a, idx);
     if (prev?.kind === "sent") continue;
     if (prev?.kind === "suppressed" || review.has(key)) {
       seen.add(key);
