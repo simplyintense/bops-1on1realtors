@@ -319,7 +319,7 @@ function matchOf(p: AutomatchPair) {
     bathrooms: l.baths || null,
     score: p.score,
     reasons: [p.reason],
-    matched_fields: MATCHED_FIELDS.filter((f) => p.parts[f.part] > 0).map((f) => f.field),
+    matched_fields: MATCHED_FIELDS.filter((f) => (p.parts[f.part] ?? 0) > 0).map((f) => f.field),
   };
 }
 

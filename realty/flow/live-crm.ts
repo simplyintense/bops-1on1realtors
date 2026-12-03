@@ -5,6 +5,7 @@ import type { CrmSource, FlowAgent, Listing } from "./source.ts";
 import { channelFromSource, propertyKindFromCrm } from "./taxonomy.ts";
 import { runtimeEnv } from "./env.ts";
 import { listingIsFurnishingFlexible } from "./furnishing.ts";
+import { lotSqftOfListing } from "./size.ts";
 
 /**
  * The lead flow's CrmSource over the live 1on1 CRM, read-only. Every request goes through Crm.read /
@@ -36,6 +37,12 @@ const PROPERTY_COLS = [
   "property_type", "bedrooms", "bathrooms", "square_feet", "lot_size", "features", "url", "google_maps_url",
   "neighborhood", "hoa_fees", "property_taxes", "status", "slug", "show_on_website", "price_ttd_equiv",
 ].join(",");
+/**
+ * The same columns plus the structured lot size (lot_size_value, lot_size_unit), read only. A CRM without those columns refuses the
+ * read, so the properties are read again without them (see readProperties): the lot is then only what lot_size text says.
+ */
+const LOT_RETRY_MS = 10 * 60_000;
+const PROPERTY_COLS_WITH_LOT = `${PROPERTY_COLS},lot_size_value,lot_size_unit`;
 
 /** The owner's public site (simplyintense/realtyf1on1inalsite, PUBLIC_SITE_ORIGIN). */
 export const PUBLIC_SITE_ORIGIN = "https://1on1realtors.com";
@@ -86,6 +93,8 @@ export class LiveCrmSource implements CrmSource {
   /** DESK_CONTROLLED_PLACES: read the CRM's place list and listing tags with the properties (read only). */
   private readonly places: boolean;
   private directory: PlaceDirectory | null = null;
+  /** When the structured lot columns are tried again after the CRM refused them (ms; 0: try now). */
+  private lotRetryAt = 0;
 
   constructor(crm: Crm, opts: { now?: () => number; places?: boolean } = {}) {
     this.crm = crm;
@@ -186,7 +195,7 @@ export class LiveCrmSource implements CrmSource {
 
   private async loadBundle(): Promise<Bundle> {
     const [propsOrNull, linksOrNull, imagesOrNull, locationsOrNull] = await Promise.all([
-      this.soft("properties", () => this.crm.readAll("properties", PROPERTY_COLS)),
+      this.soft("properties", () => this.readProperties()),
       // A join table may have no id column, so it pages by its own key instead of readAll's id.asc.
       this.soft("property_agents", () => this.pages("property_agents", "property_id,agent_id", "property_id.asc,agent_id.asc")),
       this.soft("images", () => this.crm.readAll("images", "property_id")),
@@ -235,6 +244,19 @@ export class LiveCrmSource implements CrmSource {
       if (l) agentTypes.set(agentId, (agentTypes.get(agentId) ?? new Set<ListingType>()).add(l.listingType));
     }
     return { listings, byProperty: new Map(listings.map((l) => [l.id, l])), agentAreas, agentTypes };
+  }
+
+  /** The properties with the structured lot columns; if the CRM refuses them (older schema), without, so listings never vanish over a lot. */
+  private async readProperties(): Promise<Row[]> {
+    if (this.now() >= this.lotRetryAt) {
+      try {
+        return await this.crm.readAll("properties", PROPERTY_COLS_WITH_LOT);
+      } catch {
+        // A failure that isn't about the new columns (sign-in, network) comes back on the plain read too, and is thrown from there.
+        this.lotRetryAt = this.now() + LOT_RETRY_MS;
+      }
+    }
+    return this.crm.readAll("properties", PROPERTY_COLS);
   }
 
   private async loadPlaces(): Promise<{ directory: PlaceDirectory; tags: Map<string, PlaceTag[]> } | null> {
@@ -317,6 +339,7 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
     fees: hoa === null && taxes === null ? null : (hoa ?? 0) + (taxes ?? 0),
     squareFeet: measure(r.square_feet),
     lotSize: measure(r.lot_size),
+    lotSqft: lotSqftOfListing(r),
     amenities: amenities.length ? amenities : null,
     furnishing: str(r.furnished_status),
     furnishingFlexible: listingIsFurnishingFlexible({ furnishing: str(r.furnished_status), amenities: amenities.length ? amenities : null }),

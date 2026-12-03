@@ -1,4 +1,5 @@
 import { developmentOf, findAreas, findBudget, findInterest, findPhones, normalizePhone } from "../extract.ts";
+import { findSizes, type Size } from "./size.ts";
 import type { Currency, Inquiry, ListingType } from "./engine.ts";
 import { runtimeEnv, type Env } from "./env.ts";
 import { applyKnownTerms, type KnownTerm } from "./knowledge.ts";
@@ -53,6 +54,10 @@ export type Facts = {
   intent: "buy" | "rent" | null;
   /** From a taught term: shortlet is kept on the stored post, separate from long-term rent. */
   listingType?: RecordListingType | null;
+  /** The floor area the text states, in canonical sq ft (size.ts). A request reads a single figure as a minimum. */
+  floor?: Size | null;
+  /** The lot size the text states, in canonical sq ft (size.ts). A bare acres, hectares or perches figure is a lot. */
+  lot?: Size | null;
 };
 
 /** How a stored post is categorised for the desk and a backfill report. A listing may also be cobroke. */
@@ -93,7 +98,18 @@ export type MarketSourceItem = {
   listingType: "sale" | "rent";
   propertyType?: string;
   notes?: string;
+  /**
+   * Floor area and lot size in canonical sq ft (size.ts). Kept on the local outbox row only: market-ingest has no size fields yet,
+   * so postMarketItem leaves these four out of the body it sends (MARKET_SIZE_KEYS).
+   */
+  floorSqftMin?: number;
+  floorSqftMax?: number;
+  lotSqftMin?: number;
+  lotSqftMax?: number;
 };
+
+/** The size keys of a MarketSourceItem: stored on the outbox, never sent. */
+export const MARKET_SIZE_KEYS = ["floorSqftMin", "floorSqftMax", "lotSqftMin", "lotSqftMax"] as const;
 
 export type MarketOptOutItem = { kind: "optout"; senderHash?: string; group?: string };
 
@@ -139,6 +155,11 @@ export type PostRecord = {
   /** The most beds of a range (beds is the least); absent or null for a single figure. */
   bedsMax?: number | null;
   baths: number | null;
+  /** Floor area and lot size the text states, in canonical sq ft (size.ts). A single figure is the min; "up to" is the max alone. Absent or null: none stated. */
+  floorSqftMin?: number | null;
+  floorSqftMax?: number | null;
+  lotSqftMin?: number | null;
+  lotSqftMax?: number | null;
   type: string | null;
   listingType: "sale" | "rent" | "shortlet" | null;
   intent: "buy" | "rent" | null;
@@ -433,6 +454,7 @@ export function factsOf(body: string, terms: readonly KnownTerm[] = []): Facts {
   const place = applyKnownTerms({ area: findAreas(body)[0] ?? null, development: null, type: interest.types[0] ?? null, listingType: null }, body, terms);
   // A stay by the night or for a few days is a short let, whatever a taught term says about sale or rent. Its small dollar figure is a nightly rate (findBudget drops anything under 1,000), never a sale budget.
   if (readsAsShortStay(body)) place.listingType = "shortlet";
+  const sizes = findSizes(body, { type: place.type });
   return {
     area: place.area ?? place.development,
     beds: interest.bedrooms,
@@ -442,7 +464,37 @@ export function factsOf(body: string, terms: readonly KnownTerm[] = []): Facts {
     budget: budget ? { min: budget.min, max: budget.max, currency: budget.currency, monthly: budget.period === "month" } : null,
     listingType: place.listingType === "shortlet" ? "shortlet" : place.listingType === "sale" || place.listingType === "rent" ? place.listingType : null,
     intent: interest.intent ?? (place.listingType === "rent" || place.listingType === "shortlet" ? "rent" : place.listingType === "sale" ? "buy" : null),
+    floor: sizes.floor,
+    lot: sizes.lot,
   };
+}
+
+/** The four stored size fields of a Facts (only those that are set, so a record without a size has none of the keys). */
+export function sizeFieldsOf(f: Pick<Facts, "floor" | "lot">): Pick<PostRecord, "floorSqftMin" | "floorSqftMax" | "lotSqftMin" | "lotSqftMax"> {
+  const out: Pick<PostRecord, "floorSqftMin" | "floorSqftMax" | "lotSqftMin" | "lotSqftMax"> = {};
+  if (f.floor?.min != null) out.floorSqftMin = f.floor.min;
+  if (f.floor?.max != null) out.floorSqftMax = f.floor.max;
+  if (f.lot?.min != null) out.lotSqftMin = f.lot.min;
+  if (f.lot?.max != null) out.lotSqftMax = f.lot.max;
+  return out;
+}
+
+/**
+ * A reparse keeps a size that is already stored: floor and lot are each filled only when the stored record has neither end, and a
+ * stored figure is never replaced (so a reparse can't change what an earlier read, or an owner's correction, put there).
+ */
+export function keepStoredSizes(stored: PostRecord, next: PostRecord): PostRecord {
+  const has = (a?: number | null, b?: number | null) => a != null || b != null;
+  const out: PostRecord = { ...next };
+  if (has(stored.floorSqftMin, stored.floorSqftMax)) {
+    out.floorSqftMin = stored.floorSqftMin ?? null;
+    out.floorSqftMax = stored.floorSqftMax ?? null;
+  }
+  if (has(stored.lotSqftMin, stored.lotSqftMax)) {
+    out.lotSqftMin = stored.lotSqftMin ?? null;
+    out.lotSqftMax = stored.lotSqftMax ?? null;
+  }
+  return out;
 }
 
 const BATHS = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:bath|bathroom)s?\b/i;
@@ -599,6 +651,10 @@ export function toMarketSourceItem(args: {
   if (f.beds != null) item.beds = f.beds;
   if (f.baths != null) item.baths = f.baths;
   if (f.type) item.propertyType = f.type;
+  if (f.floor?.min != null) item.floorSqftMin = f.floor.min;
+  if (f.floor?.max != null) item.floorSqftMax = f.floor.max;
+  if (f.lot?.min != null) item.lotSqftMin = f.lot.min;
+  if (f.lot?.max != null) item.lotSqftMax = f.lot.max;
   if (args.kind === "listing" && f.budget) item.price = f.budget.max;
   if (args.kind === "request" && f.budget) {
     item.priceMax = f.budget.max;
@@ -695,6 +751,7 @@ export function postRecordOf(args: { message: ParsedMessage; phone: string; inte
     groupName: m.chatName,
     set: category === "buyer_request" || category === "rental_request" ? "demand" : category === "listing_for_sale" || category === "listing_for_rent" || category === "cobroke" ? "supply" : null,
     development: developmentOf(f.area)?.name ?? null,
+    ...sizeFieldsOf(f),
   };
   if (listing && m.mediaUrls.length) rec.mediaUrls = m.mediaUrls;
   return rec;
@@ -723,7 +780,7 @@ export function reparsePost(p: PostRecord, terms: readonly KnownTerm[] = []): Po
     interpretation,
     sentAt: p.sentAt,
   });
-  return { ...next, mediaFiles: p.mediaFiles, mediaUrls: p.mediaUrls ?? next.mediaUrls, groupName: p.groupName ?? next.groupName };
+  return keepStoredSizes(p, { ...next, mediaFiles: p.mediaFiles, mediaUrls: p.mediaUrls ?? next.mediaUrls, groupName: p.groupName ?? next.groupName });
 }
 
 /**
@@ -888,13 +945,21 @@ export function marketWriteConfigFromEnv(env: Env = runtimeEnv()): MarketWriteCo
  * POST one item. One attempt only: a 403 not_allowlisted or opted_out is not retried; a network (or 5xx)
  * failure is left for the outbox to retry later. The token is sent in Authorization and never logged.
  */
+/** The item as market-ingest takes it: the local-only size keys dropped. */
+export function withoutSizes(item: MarketIngestItem): MarketIngestItem {
+  if (item.kind !== "listing" && item.kind !== "request") return item;
+  const copy: MarketSourceItem = { ...item };
+  for (const k of MARKET_SIZE_KEYS) delete copy[k];
+  return copy;
+}
+
 export async function postMarketItem(cfg: MarketWriteConfig, item: MarketIngestItem, fetcher: typeof fetch = fetch): Promise<MarketWriteResult> {
   let response: Response;
   try {
     response = await fetcher(cfg.url, {
       method: "POST",
       headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify(item),
+      body: JSON.stringify(withoutSizes(item)),
     });
   } catch {
     return { ok: false, retry: true, error: "network" };

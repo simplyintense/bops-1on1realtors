@@ -36,6 +36,11 @@ export type Listing = {
   fees?: number | null;
   squareFeet?: string | number | null;
   lotSize?: string | number | null;
+  /**
+   * The lot in canonical sq ft, for matching a request's lot size: the CRM's lot_size_value and lot_size_unit when set, else the old
+   * lot_size text when it reads as a size (flow/size.ts lotSqftOfListing). null or missing: the listing gives none, so nothing is compared.
+   */
+  lotSqft?: number | null;
   /** Utilities, parking, amenities. */
   amenities?: string[] | string | null;
   furnishing?: string | null;
