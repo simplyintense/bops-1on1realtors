@@ -2,6 +2,7 @@ import type { AreaKnowledgeIndex } from "../flow/area-knowledge.ts";
 import type { AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, FAIR, foldSameSenderPairs, requestOf, type AutomatchAsk, type AutomatchPair } from "../flow/automatch.ts";
 import { fitsOurListing, type LiveRequest } from "../flow/live-match.ts";
+import { applySizeGate, clientFlexConfirm, clientSizeAsk } from "../flow/size-gate.ts";
 import { propertyKindFromCrm } from "../flow/taxonomy.ts";
 import type { Listing } from "../flow/source.ts";
 import type { CrmClientDemand } from "../crm.ts";
@@ -16,6 +17,9 @@ import type { SearchRow } from "./search-store.ts";
  * and tenants on the CRM (sources "crm_clients") and the WhatsApp requests in our demand tab ("whatsapp_requests"). The inverse of
  * automatch-client: the offered property is the one listing, and each buyer or request is an ask scored against it. The same rules
  * as everywhere: fitsOurListing decides who is eligible, automatchPairs scores the place and the rest, and FAIR is the cut.
+ * CRM client sizes are a firm check here (size-gate.ts): a client's size ask is applied to the offered floor area (`square_feet`, when
+ * the offer gives one; without it a sized client is held for verification, never sent). A client who can't take the size is dropped;
+ * one who might is held with `size_hold` for the agent, unless the CRM's own confirm says they are flexible.
  * Server to server, proving itself by Authorization: Bearer <BOPS_AUTOMATCH_TOKEN> (automatchAuthReply). Not behind the Google gate
  * (lib/gate.ts). Read only: nothing is written or sent. Client contact details and notes are never read.
  */
@@ -181,8 +185,10 @@ function offerOf(b: Record<string, unknown>): Offer | { error: string } {
   if (!currency) return { error: 'currency must be "TTD" or "USD".' };
   if (b.property_type != null && typeof b.property_type !== "string") return { error: "property_type must be a string." };
   if (b.title != null && typeof b.title !== "string") return { error: "title must be a string." };
+  if (b.square_feet != null && typeof b.square_feet !== "number" && typeof b.square_feet !== "string") return { error: "square_feet must be a number or text." };
   const title = typeof b.title === "string" && b.title.trim() ? b.title.trim() : null;
   const propertyType = typeof b.property_type === "string" && b.property_type.trim() ? b.property_type.trim() : null;
+  const squareFeet = typeof b.square_feet === "number" || typeof b.square_feet === "string" ? b.square_feet : null;
 
   return {
     limit: Math.min(limit ?? VENDOR_DEFAULT_LIMIT, AUTOMATCH_MAX_LIMIT),
@@ -199,6 +205,8 @@ function offerOf(b: Record<string, unknown>): Offer | { error: string } {
       status: "active",
       url: "",
       propertyKind: propertyKindFromCrm(listingType, propertyType) ?? undefined,
+      // The offered floor area, optional (sq ft, or text such as "5,000 sq ft"). Without it the size check holds a sized client.
+      squareFeet: squareFeet ?? null,
     },
   };
 }
@@ -257,6 +265,8 @@ function askOfLead(lead: Lead, place: string, i: number): AutomatchAsk {
     type: propertyTypeOf(c),
     listingType: lead.intent,
     lastSeenAt: c.updatedAt ?? "",
+    // The client's size ask (floor or lot), when the CRM gives one: the square footage gate reads it.
+    ...clientSizeAsk(c),
   };
 }
 
@@ -282,9 +292,16 @@ async function matchClients(clients: CrmClientDemand[], listing: Listing, ctx: S
     }),
   );
   const pairs = await automatchPairs(asks, [listing], ctx.areas, now, ctx.knowledge);
+  // The size gate: a pair the client can't take is dropped; a held one stays, unless the CRM's own confirm says the client is flexible.
+  const gated = applySizeGate(pairs, {
+    flexConfirmed: (askId) => {
+      const client = owner.get(askId)?.client;
+      return client ? clientFlexConfirm(client) : undefined;
+    },
+  });
   // Best first, so the first pair of each client is its best score across its places.
   const best = new Map<string, { pair: AutomatchPair; lead: Lead }>();
-  for (const pair of pairs) {
+  for (const pair of gated) {
     const lead = owner.get(pair.ask.id);
     if (lead && !best.has(lead.client.id) && pair.score >= FAIR) best.set(lead.client.id, { pair, lead });
   }
@@ -309,6 +326,8 @@ function clientMatchOf({ pair, lead }: { pair: AutomatchPair; lead: Lead }) {
     reasons: [pair.reason],
     agent_id: c.agentId == null ? null : String(c.agentId),
     status: c.status,
+    // Held for the agent's size check: the hold's sentence. Absent for an un-held match.
+    ...(pair.sizeHold ? { size_hold: pair.sizeHold.text } : {}),
   };
 }
 

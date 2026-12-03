@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askOf, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, emailable, listingFloorSqft, sizeBand, sizeGate, SIZE_ABOUT, SIZE_FLEX, SIZE_OVER_RANGE, SIZE_OVER_SINGLE } from "../flow/size-gate.ts";
+import { applySizeGate, clientFlexConfirm, clientSizeAsk, emailable, type FlexConfirm, holdLabel, listingFloorSqft, sizeBand, sizeGate, SIZE_ABOUT, SIZE_FLEX, SIZE_OVER_RANGE, SIZE_OVER_SINGLE } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -389,4 +389,133 @@ test("the dry run compares the gate off and on: the excluded and held counts, th
     assert.equal(printed.includes(secret), false, `the dry run never prints ${secret}`);
   }
   assert.match(summaryText(second), /excluded 1 \(under 0, over 1\), held flex 0, held to verify 1, unchanged 1/);
+});
+
+/** A scored pair for one ask (a 20,000 sq ft warehouse ask, the id given) against one listing, as applySizeGate reads it. */
+const flexPair = (askId: string, listing: Listing, over: Partial<AutomatchAsk> = {}): AutomatchPair => {
+  const ask = ASK({ id: askId, floor: FLOOR(20_000), ...over });
+  return { ...scorePair(ask, listing, { areaRelation: "same", now: NOW }), ask, listing, areaRelation: "same" };
+};
+const CONFIRM: FlexConfirm = { by: "Test Agent", at: "2026-12-02T09:00:00.000Z" };
+const confirmAll = { flexConfirmed: () => CONFIRM };
+
+test("Wendy's flex example: 18,000 and 15,000 sq ft against a 20,000 sq ft ask are held; with the confirm they are sent, with sizeFlex and a note", () => {
+  const pairs = [flexPair("a", WAREHOUSE({ id: "w18", squareFeet: "18,000 sq ft" })), flexPair("a", WAREHOUSE({ id: "w15", squareFeet: "15,000 sq ft" }))];
+  const held = applySizeGate(pairs);
+  assert.deepEqual(held.map((p) => p.sizeHold?.kind), ["flex", "flex"], "held without a confirm");
+  assert.equal(emailable(held).length, 0, "neither is emailable yet");
+
+  const sent = applySizeGate(pairs, confirmAll);
+  assert.deepEqual(sent.map((p) => p.listing.id), ["w18", "w15"]);
+  assert.deepEqual(sent.map((p) => p.sizeHold), [undefined, undefined], "no hold once confirmed");
+  assert.deepEqual(sent.map((p) => p.sizeFlex), [CONFIRM, CONFIRM]);
+  assert.ok(sent[0].reason.endsWith("18,000 sq ft is 10% under the 20,000 sq ft or more asked; the client is confirmed flexible on size"), sent[0].reason);
+  assert.ok(sent[1].reason.endsWith("15,000 sq ft is 25% under the 20,000 sq ft or more asked; the client is confirmed flexible on size"), sent[1].reason);
+  assert.equal(emailable(sent).length, 2, "confirmed pairs are emailable");
+  assert.equal(sent[0].score, pairs[0].score, "the confirm never changes a score");
+});
+
+test("a 14,000 sq ft listing stays out even when the agent confirms flexibility", () => {
+  assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "14,000 sq ft" }))], confirmAll), []);
+});
+
+test("a land-only listing stays held for verification even when confirmed", () => {
+  const got = applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: undefined, lotSqft: 40_000 }))], confirmAll);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].sizeHold?.kind, "verify");
+  assert.equal(got[0].sizeFlex, undefined);
+  assert.equal(emailable(got).length, 0);
+});
+
+test("a use hold stays even when the size is confirmed flexible", () => {
+  const got = applySizeGate([flexPair("a", WAREHOUSE({ title: "Commercial unit, Chaguanas", squareFeet: "18,000 sq ft" }))], confirmAll);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].sizeHold?.kind, "use");
+  assert.equal(got[0].sizeFlex, undefined);
+  assert.equal(emailable(got).length, 0);
+});
+
+test("a warehouse ask is dropped when the listing is office space, whatever its size", () => {
+  const got = applySizeGate([flexPair("a", WAREHOUSE({ style: "office-space", title: "Edward St, Port of Spain", squareFeet: "20,000 sq ft" }))]);
+  assert.deepEqual(got, []);
+});
+
+test("emailable keeps a confirmed flex pair and drops the unconfirmed one (the confirm is per ask)", () => {
+  const pairs = [
+    flexPair("confirmed", WAREHOUSE({ id: "c", squareFeet: "18,000 sq ft" })),
+    flexPair("unconfirmed", WAREHOUSE({ id: "u", squareFeet: "18,000 sq ft" })),
+    flexPair("fits", WAREHOUSE({ id: "f", squareFeet: "24,000 sq ft" })),
+  ];
+  const got = applySizeGate(pairs, { flexConfirmed: (askId) => (askId === "confirmed" ? CONFIRM : undefined) });
+  assert.deepEqual(emailable(got).map((p) => p.listing.id), ["c", "f"]);
+});
+
+test("holdLabel names the use hold 'Held: confirm the kind of space'; the others keep their wording", () => {
+  assert.equal(holdLabel({ kind: "use", text: "" }), "Held: confirm the kind of space");
+  assert.equal(holdLabel({ kind: "flex", text: "" }), "Held: confirm size flexibility");
+  assert.equal(holdLabel({ kind: "verify", text: "" }), "Held: verify floor area");
+});
+
+/* ---------------- the CRM's floor-or-land marker (size_basis) ---------------- */
+
+test("marker land: the squareFeet figure is the land, so the floor is held for verification with the land wording, and is never a floor", () => {
+  const ask = { floor: FLOOR(20_000) };
+  const g = sizeGate(ask, WAREHOUSE({ squareFeet: "24,000 sq ft", sizeBasis: "land" }));
+  assert.equal(g.verdict === "held" && g.hold.kind, "verify");
+  assert.equal(g.verdict === "held" ? g.hold.text : "", "Only the land area is listed (24,000 sq ft): verify the floor area before sending");
+  assert.equal(listingFloorSqft({ squareFeet: "24,000 sq ft", sizeBasis: "land" }), null);
+  // No figure to call land: the old wording for a missing floor area, with the lot if there is one.
+  const noFigure = sizeGate(ask, WAREHOUSE({ squareFeet: undefined, lotSqft: 40_000, sizeBasis: "land" }));
+  assert.equal(noFigure.verdict === "held" ? noFigure.hold.text : "", "Only the land area is listed (40,000 sq ft): verify the floor area before sending");
+});
+
+test("marker unclear (the column's default): every floor ask is held for verification, whatever the figure", () => {
+  const ask = { floor: FLOOR(20_000) };
+  for (const squareFeet of ["20,000 sq ft", "5,000 sq ft", undefined]) {
+    const g = sizeGate(ask, WAREHOUSE({ squareFeet, sizeBasis: "unclear" }));
+    assert.equal(g.verdict === "held" && g.hold.kind, "verify", String(squareFeet));
+    assert.equal(g.verdict === "held" ? g.hold.text : "", "Floor area unclear: verify before sending", String(squareFeet));
+  }
+  assert.equal(listingFloorSqft({ squareFeet: "20,000 sq ft", sizeBasis: "unclear" }), null);
+});
+
+test("marker floor: the figure is trusted, so the same-figure-as-land guess is skipped; no marker reads as before", () => {
+  const ask = { floor: FLOOR(20_000) };
+  const same = { squareFeet: "20,000 sq ft", lotSqft: 20_000 };
+  assert.equal(bandOfGate(ask, WAREHOUSE(same)), "held verify", "unmarked, the same figure for floor and land is held");
+  assert.equal(bandOfGate(ask, WAREHOUSE({ ...same, sizeBasis: "floor" })), "fits", "marked floor, it is trusted");
+  assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "18,000 sq ft", sizeBasis: "floor" })), "held flex");
+  assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "18,000 sq ft", sizeBasis: null })), "held flex", "a null marker is no marker");
+  assert.equal(listingFloorSqft({ squareFeet: "18,000 sq ft", sizeBasis: "floor" }), 18_000);
+});
+
+test("a marker never changes the lot dimension", () => {
+  const ask = { lot: FLOOR(43_560) };
+  for (const sizeBasis of ["land", "unclear", "floor", null, undefined] as const) {
+    assert.equal(bandOfGate(ask, LAND({ lotSqft: 40_000, sizeBasis })), "held flex", String(sizeBasis));
+    assert.equal(bandOfGate(ask, LAND({ lotSqft: 30_000, sizeBasis })), "out", String(sizeBasis));
+  }
+});
+
+/* ---------------- the CRM client's size ask and confirm (pure) ---------------- */
+
+test("clientSizeAsk: a floor ask in sq ft, a land ask in acres (converted), a missing area type as floor, the legacy minimum alone, none", () => {
+  const base = { sizeMin: null, sizeMax: null, sizeUnit: null, sizeAreaType: null, squareFeetMin: null };
+  assert.deepEqual(clientSizeAsk({ ...base, sizeMin: 20_000, sizeUnit: "sq_ft", sizeAreaType: "floor" }), { floor: { min: 20_000, max: null } });
+  assert.deepEqual(clientSizeAsk({ ...base, sizeMin: 1, sizeMax: 2, sizeUnit: "acres", sizeAreaType: "land" }), { lot: { min: 43_560, max: 87_120 } });
+  assert.deepEqual(clientSizeAsk({ ...base, sizeMin: 0.5, sizeUnit: "acres", sizeAreaType: "land" }), { lot: { min: 21_780, max: null } });
+  assert.deepEqual(clientSizeAsk({ ...base, sizeMin: 5_000, sizeUnit: "sq_ft", sizeAreaType: null }), { floor: { min: 5_000, max: null } });
+  assert.deepEqual(clientSizeAsk({ ...base, sizeMax: 3_000, sizeUnit: "sq_ft", sizeAreaType: "floor", squareFeetMin: 8_000 }), { floor: { min: null, max: 3_000 } }, "a size set wins over the legacy minimum");
+  assert.deepEqual(clientSizeAsk({ ...base, squareFeetMin: 8_000 }), { floor: { min: 8_000, max: null } }, "legacy square_feet_min alone is a floor minimum");
+  assert.deepEqual(clientSizeAsk({ ...base, squareFeetMin: 0 }), {}, "a zero legacy minimum is no ask");
+  assert.deepEqual(clientSizeAsk({ ...base, sizeMin: 0, sizeUnit: "sq_ft" }), {}, "a zero size is no ask");
+  assert.deepEqual(clientSizeAsk(base), {});
+});
+
+test("clientFlexConfirm: only a flexible client with a confirm time is confirmed, by the CRM record (never the uuid)", () => {
+  const at = "2026-11-19T10:00:00.000Z";
+  assert.deepEqual(clientFlexConfirm({ sizeFlexible: true, sizeFlexibleAt: at }), { by: "CRM record", at });
+  assert.equal(clientFlexConfirm({ sizeFlexible: true, sizeFlexibleAt: null }), undefined, "a flag with no time is not confirmed");
+  assert.equal(clientFlexConfirm({ sizeFlexible: false, sizeFlexibleAt: at }), undefined);
+  assert.equal(clientFlexConfirm({ sizeFlexible: undefined, sizeFlexibleAt: at }), undefined);
 });

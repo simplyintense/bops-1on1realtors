@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Crm, crmEnv } from "../crm.ts";
 import { crmSourceFromEnv, listingTitleUnavailable, listingTypeOfDeal, LiveCrmSource, statusOf } from "../flow/live-crm.ts";
 import { missingListingFields } from "../flow/listing-audit.ts";
 import { chooseAgent } from "../flow/route.ts";
@@ -86,7 +87,7 @@ const TABLES: Record<string, Record<string, unknown>[]> = {
 
 type Call = { method: string; url: string; headers: Record<string, string> };
 
-function fakeCrm(opts: { refuse?: string[]; authStatus?: number; tables?: Record<string, Record<string, unknown>[]> } = {}) {
+function fakeCrm(opts: { refuse?: string[]; refuseColumns?: string[]; authStatus?: number; tables?: Record<string, Record<string, unknown>[]> } = {}) {
   const calls: Call[] = [];
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -101,6 +102,9 @@ function fakeCrm(opts: { refuse?: string[]; authStatus?: number; tables?: Record
     if (!m || method !== "GET") return new Response("nope", { status: 405 });
     const table = m[1];
     if (opts.refuse?.includes(table)) return new Response("denied", { status: 403 });
+    // A CRM without a column refuses any read that selects it (PostgREST: 400, column does not exist).
+    const selected = (u.searchParams.get("select") ?? "").split(",");
+    if (opts.refuseColumns?.some((c) => selected.includes(c))) return new Response("column does not exist", { status: 400 });
     let rows = (opts.tables ?? TABLES)[table] ?? [];
     if (u.searchParams.get("deleted_at") === "is.null") rows = rows.filter((r) => r.deleted_at == null);
     const off = Number(u.searchParams.get("offset") ?? 0);
@@ -392,6 +396,83 @@ test("a refused listing_features table gives features null and the listings stil
     assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
     assert.ok(listings.every((l) => l.features === null));
     assert.deepEqual([...src.missing], ["listing_features"]);
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+/* ---------------- the properties' column tiers (size_basis, then the lot columns, then the plain list) ---------------- */
+
+/** The select of each read of the properties table, in order. */
+const propertySelects = (calls: Call[]) => calls.filter((c) => c.url.includes("/rest/v1/properties")).map((c) => new URL(c.url).searchParams.get("select") ?? "");
+
+test("a CRM without size_basis falls back to the lot tier and still returns every listing, with no sizeBasis", async () => {
+  const restore = offline();
+  try {
+    const { fetcher, calls } = fakeCrm({ refuseColumns: ["size_basis"] });
+    const listings = await (crmSourceFromEnv(ENV, fetcher)).listings();
+    assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
+    assert.ok(listings.every((l) => l.sizeBasis === null || l.sizeBasis === undefined));
+    const selects = propertySelects(calls);
+    assert.equal(selects.length, 2, "the new columns are refused once, then the lot tier is read");
+    assert.ok(selects[0].includes("size_basis") && selects[0].includes("lot_size_value"));
+    assert.ok(!selects[1].includes("size_basis") && selects[1].includes("lot_size_value"));
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+test("a CRM without size_basis or the lot columns falls back to the plain list and still returns every listing", async () => {
+  const restore = offline();
+  try {
+    const { fetcher, calls } = fakeCrm({ refuseColumns: ["size_basis", "lot_size_value"] });
+    const listings = await (crmSourceFromEnv(ENV, fetcher)).listings();
+    assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
+    const selects = propertySelects(calls);
+    assert.equal(selects.length, 3);
+    assert.ok(!selects[2].includes("lot_size_value") && !selects[2].includes("size_basis"), "the plain list last");
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+test("a CRM with size_basis gives each listing its marker: floor, land or unclear; an unknown value or no column is null", async () => {
+  const restore = offline();
+  try {
+    const tables = {
+      ...TABLES,
+      properties: TABLES.properties.map((p) => ({ ...p, size_basis: { 101: "floor", 102: "land", 103: "unclear" }[p.id as number] ?? "bogus" })),
+    };
+    const { fetcher } = fakeCrm({ tables });
+    const listings = await (crmSourceFromEnv(ENV, fetcher)).listings();
+    assert.deepEqual(listings.map((l) => [l.id, l.sizeBasis]), [["101", "floor"], ["102", "land"], ["103", "unclear"]]);
+    const noColumn = await (crmSourceFromEnv(ENV, fakeCrm().fetcher)).listings();
+    assert.ok(noColumn.every((l) => !l.sizeBasis));
+  } finally {
+    restore();
+  }
+});
+
+test("a refused column tier is not tried again within 10 minutes, and is tried again after", async () => {
+  const restore = offline();
+  try {
+    let t = 0;
+    const { fetcher, calls } = fakeCrm({ refuseColumns: ["size_basis"] });
+    const src = new LiveCrmSource(new Crm(crmEnv(ENV)!, fetcher), { now: () => t });
+    await src.listings();
+    const withNew = () => propertySelects(calls).filter((s) => s.includes("size_basis")).length;
+    assert.equal(withNew(), 1, "tried once, refused");
+    t = 599_000;
+    // Past the bundle's 30-second cache, but inside the retry wait: the new columns are not asked for again.
+    assert.equal((await src.listings()).length, 3);
+    assert.equal(withNew(), 1, "not within 10 minutes");
+    // Well past 10 minutes (and past the bundle's cache, which was filled at the last read).
+    t = 1_230_000;
+    assert.equal((await src.listings()).length, 3);
+    assert.equal(withNew(), 2, "tried again after 10 minutes");
     assertReadOnly(calls);
   } finally {
     restore();

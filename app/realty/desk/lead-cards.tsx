@@ -8,6 +8,8 @@ import { OpenWhatsApp } from "./open-whatsapp";
 import { NotALeadButton } from "./not-a-lead-button";
 import { leadLabel } from "./copy";
 import { ScoreBadge } from "../automatch/score-badge";
+import { SizeFlexControl } from "../automatch/flex-button";
+import { holdLabel } from "@/realty/flow/size-gate.ts";
 
 /**
  * Automatch lead cards (realty/flow/automatch-leads.ts): one per strong match (75 and above) that this person may see. Shared by
@@ -115,6 +117,7 @@ function LeadListing({ c, first }: { c: LeadCardView; first: boolean }) {
       <div className="flex flex-wrap items-center gap-2">
         <ScoreBadge score={c.score} />
         {c.stale ? <span className="rt-chip" aria-label="No outcome two hours after the match">Stale</span> : null}
+        {c.hold ? <span className="rt-chip">{holdLabel(c.hold)}</span> : null}
         <span className="rt-muted text-xs">Matched {dateAst(c.matchedAt)}</span>
       </div>
 
@@ -135,6 +138,10 @@ function LeadListing({ c, first }: { c: LeadCardView; first: boolean }) {
       </div>
 
       {c.reason ? <p className="text-sm">{c.reason}</p> : null}
+
+      {c.hold?.kind === "flex" || c.sizeFlex ? (
+        <SizeFlexControl requestId={c.requestId} listingKey={c.listingKey} confirmed={c.sizeFlex ? `${c.sizeFlex.by} · ${dateAst(c.sizeFlex.at)}` : null} />
+      ) : null}
 
       {first ? (
         <div>

@@ -35,6 +35,11 @@ export type Listing = {
   /** HOA, taxes or other fees; 0 counts as present. */
   fees?: number | null;
   squareFeet?: string | number | null;
+  /**
+   * Whether squareFeet is the building's floor area or the land, from the CRM's size_basis: "floor", "land", or "unclear" (the column's
+   * default, until someone marks it). Null or missing: not marked, so the text is read as it always was (size-gate.ts).
+   */
+  sizeBasis?: "floor" | "land" | "unclear" | null;
   lotSize?: string | number | null;
   /**
    * The lot in canonical sq ft, for matching a request's lot size: the CRM's lot_size_value and lot_size_unit when set, else the old

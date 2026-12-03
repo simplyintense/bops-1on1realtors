@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, isOwnListingAdvert, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
-import { applySizeGate, type SizeHold } from "../flow/size-gate.ts";
+import { applySizeGate, type FlexConfirm, type SizeHold } from "../flow/size-gate.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
@@ -50,6 +50,8 @@ export type AutomatchRow = {
   areaRelation?: "same" | "nearby";
   /** The square footage gate holds this row for the agent to confirm (or verify) before it is sent. Never emailed. */
   sizeHold?: SizeHold;
+  /** The agent confirmed the client can go smaller, so this flex hold was sent instead: who and when (size-flex.ts). */
+  sizeFlex?: FlexConfirm;
   ask: AutomatchAskRow;
   listing: {
     /** The CRM listing id (the alert records it, so a listing whose url comes or goes is still the same pair). */
@@ -175,14 +177,21 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   // DESK_CONTROLLED_PLACES: the CRM's place list, with the Desk's taught names as extra aliases (null with the flag off).
   const places = crm.places ? crm.places.withTaughtAliases(aliasesOf(taught)) : null;
   const scoredAll = await automatchPairs(asks, active, areas, o.now ?? new Date(), knowledge, places);
-  // The square footage gate (size-gate.ts) comes before the feedback, the folding and the counts, so an excluded pair vanishes from all of them.
-  const scored = o.sizeGate === false ? scoredAll : applySizeGate(scoredAll);
-  // The agents' feedback (flow/agent-feedback.ts) changes what's matched, before the folding and the bands.
   const postIdOf = (askId: string) => {
     const m = byId.get(askId)?.messageIds[0];
     return m ? requestIdOf(m) : null;
   };
-  const statuses = new PeriskopeStore(root).matchStatuses();
+  const store = new PeriskopeStore(root);
+  // The agent's "client is flexible on size" confirms (size-flex.ts), read once: a flex hold of a confirmed ask is sent with a note.
+  const confirmed = new Map(store.sizeFlexConfirms().map((r) => [r.requestId, { by: r.by, at: r.at }] as const));
+  const flexConfirmed = (askId: string): FlexConfirm | undefined => {
+    const requestId = postIdOf(askId);
+    return requestId != null ? confirmed.get(requestId) : undefined;
+  };
+  // The square footage gate (size-gate.ts) comes before the feedback, the folding and the counts, so an excluded pair vanishes from all of them.
+  const scored = o.sizeGate === false ? scoredAll : applySizeGate(scoredAll, { flexConfirmed });
+  // The agents' feedback (flow/agent-feedback.ts) changes what's matched, before the folding and the bands.
+  const statuses = store.matchStatuses();
   const learned = learnFromFeedback(scored, statuses, postIdOf);
   // The furnishing and kind penalties hold after feedback that rescored a pair from its parts.
   const further = reapplyPenalties(applyFurtherFeedback(learned, statuses, postIdOf));
@@ -257,6 +266,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
     },
     listingKey: ourListingKey(p.listing),
     ...(p.sizeHold ? { sizeHold: p.sizeHold } : {}),
+    ...(p.sizeFlex ? { sizeFlex: p.sizeFlex } : {}),
   };
 }
 

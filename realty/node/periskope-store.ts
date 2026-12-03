@@ -27,6 +27,9 @@ import { appendJsonl } from "./jsonl.ts";
  */
 export const requestIdOf = (messageId: string): string => createHash("sha256").update(messageId).digest("hex").slice(0, 24);
 
+/** The agent's "client is flexible on size" for one ask (its request id, requestIdOf): who confirmed and when (ISO). */
+export type SizeFlexRow = { requestId: string; by: string; at: string };
+
 export type SeenRow = { id: string; senderPhone: string | null; kind: Kind; at: string };
 export type OptOutRow = { senderPhone: string; at: string };
 /** A lead this route created: links an opt-out or purge to the lead in the flow's snapshot. */
@@ -72,6 +75,7 @@ const FILES = {
   leads: "leads.jsonl",
   live: "live-matches.jsonl",
   matchStatus: "match-status.jsonl",
+  sizeFlex: "size-flex-confirm.jsonl",
   matchSeen: "match-seen.jsonl",
   automatchAlertSent: "automatch-alert-sent.jsonl",
   automatchSoftAlertSent: "automatch-soft-alert-sent.jsonl",
@@ -454,6 +458,28 @@ export class PeriskopeStore {
     return { changed: next.changed };
   }
 
+  /* ---- size-flex confirms: the agent has checked the client can go smaller, per ask (size-flex.ts); Bops's own record ---- */
+
+  sizeFlexConfirms(): SizeFlexRow[] {
+    return this.rows<SizeFlexRow>("sizeFlex");
+  }
+
+  /** Confirms each request not yet confirmed. An ask already confirmed keeps its first who and when. */
+  confirmSizeFlex(requestIds: readonly string[], by: string, at: string): { changed: boolean } {
+    const all = this.sizeFlexConfirms();
+    const known = new Set(all.map((r) => r.requestId));
+    const fresh = [...new Set(requestIds)].filter((requestId) => !known.has(requestId)).map((requestId) => ({ requestId, by, at }));
+    if (!fresh.length) return { changed: false };
+    this.replace("sizeFlex", [...all, ...fresh]);
+    return { changed: true };
+  }
+
+  /** Takes the confirm off each request. changed is false when none of them was confirmed. */
+  clearSizeFlex(requestIds: readonly string[]): { changed: boolean } {
+    const ids = new Set(requestIds);
+    return { changed: this.removeWhere<SizeFlexRow>("sizeFlex", (r) => ids.has(r.requestId)).length > 0 };
+  }
+
   /**
    * Drops the statuses and first-seen rows whose request is gone: not live, and not a stored post either (purged, or the
    * sender opted out). An Automatch ask is a stored post, so its outcome outlives the live window and goes with the post.
@@ -461,6 +487,7 @@ export class PeriskopeStore {
   pruneMatchStatuses(): void {
     const ids = new Set([...this.live().map((r) => r.requestId), ...this.posts().map((p) => requestIdOf(p.messageId))]);
     this.removeWhere<StatusRow>("matchStatus", (r) => !ids.has(r.requestId));
+    this.removeWhere<SizeFlexRow>("sizeFlex", (r) => !ids.has(r.requestId));
     this.removeWhere<MatchSeenRow>("matchSeen", (r) => !ids.has(r.requestId));
     this.removeWhere<AlertSentRow>("automatchAlertSent", (r) => !ids.has(r.requestId));
     this.removeWhere<SoftSentRow>("automatchSoftAlertSent", (r) => !ids.has(r.requestId));

@@ -41,11 +41,19 @@ const PROPERTY_COLS = [
   "neighborhood", "hoa_fees", "property_taxes", "status", "slug", "show_on_website", "price_ttd_equiv", "style", "usage", "deal",
 ].join(",");
 /**
- * The same columns plus the structured lot size (lot_size_value, lot_size_unit), read only. A CRM without those columns refuses the
- * read, so the properties are read again without them (see readProperties): the lot is then only what lot_size text says.
+ * The structured lot size (lot_size_value, lot_size_unit), read only. A CRM without these columns refuses the read, so the properties
+ * are read again without them (see readProperties): the lot is then only what lot_size text says.
  */
-const LOT_RETRY_MS = 10 * 60_000;
-const PROPERTY_COLS_WITH_LOT = `${PROPERTY_COLS},lot_size_value,lot_size_unit`;
+const LOT_COLS = "lot_size_value,lot_size_unit";
+/**
+ * The floor-or-land marker of square_feet (CRM draft PR #62, docs/size-requirements.md, not merged: the column may be missing on the
+ * live CRM, so it is read only when the CRM has it). See readProperties.
+ */
+export const PROPERTY_SIZE_COLUMNS = ["size_basis"];
+/** A refused column tier is tried again this long after the CRM refused it. */
+const COLUMN_RETRY_MS = 10 * 60_000;
+/** The properties' column tiers, richest first: all the new columns, then the lot columns alone, then the plain list (always last). */
+const PROPERTY_TIERS = [`${PROPERTY_COLS},${LOT_COLS},${PROPERTY_SIZE_COLUMNS.join(",")}`, `${PROPERTY_COLS},${LOT_COLS}`, PROPERTY_COLS];
 
 /** The owner's public site (simplyintense/realtyf1on1inalsite, PUBLIC_SITE_ORIGIN). */
 export const PUBLIC_SITE_ORIGIN = "https://1on1realtors.com";
@@ -97,8 +105,8 @@ export class LiveCrmSource implements CrmSource {
   private readonly places: boolean;
   private directory: PlaceDirectory | null = null;
   private placeCache: { at: number; list: Promise<PlaceIndex | null> } | null = null;
-  /** When the structured lot columns are tried again after the CRM refused them (ms; 0: try now). */
-  private lotRetryAt = 0;
+  /** Per column tier (PROPERTY_TIERS, the plain list excepted): when it is tried again after the CRM refused it (ms; 0: try now). */
+  private tierRetryAt = PROPERTY_TIERS.map(() => 0);
 
   constructor(crm: Crm, opts: { now?: () => number; places?: boolean } = {}) {
     this.crm = crm;
@@ -258,17 +266,21 @@ export class LiveCrmSource implements CrmSource {
     return { listings, byProperty: new Map(listings.map((l) => [l.id, l])), agentAreas, agentTypes };
   }
 
-  /** The properties with the structured lot columns; if the CRM refuses them (older schema), without, so listings never vanish over a lot. */
+  /**
+   * The properties in the richest column tier the CRM accepts. A tier it refuses (an older schema without those columns) is skipped
+   * for COLUMN_RETRY_MS, then tried again; the plain list is always the last try, so listings never vanish over a column. A failure
+   * that isn't about the columns (sign-in, network) comes back on the plain read too, and is thrown from there.
+   */
   private async readProperties(): Promise<Row[]> {
-    if (this.now() >= this.lotRetryAt) {
+    for (let i = 0; i < PROPERTY_TIERS.length - 1; i++) {
+      if (this.now() < this.tierRetryAt[i]) continue;
       try {
-        return await this.crm.readAll("properties", PROPERTY_COLS_WITH_LOT);
+        return await this.crm.readAll("properties", PROPERTY_TIERS[i]);
       } catch {
-        // A failure that isn't about the new columns (sign-in, network) comes back on the plain read too, and is thrown from there.
-        this.lotRetryAt = this.now() + LOT_RETRY_MS;
+        this.tierRetryAt[i] = this.now() + COLUMN_RETRY_MS;
       }
     }
-    return this.crm.readAll("properties", PROPERTY_COLS);
+    return this.crm.readAll("properties", PROPERTY_TIERS[PROPERTY_TIERS.length - 1]);
   }
 
   /**
@@ -376,6 +388,7 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
     directions: str(r.google_maps_url) ?? str(loc?.google_maps_url),
     fees: hoa === null && taxes === null ? null : (hoa ?? 0) + (taxes ?? 0),
     squareFeet: measure(r.square_feet),
+    sizeBasis: sizeBasisOf(r.size_basis),
     lotSize: measure(r.lot_size),
     lotSqft: lotSqftOfListing(r),
     amenities: amenities.length ? amenities : null,
@@ -437,6 +450,11 @@ function numOrNull(v: unknown): number | null {
     return Number.isFinite(n) ? n : null;
   }
   return null;
+}
+
+/** The CRM's size_basis as the listing's marker: "floor", "land" or "unclear"; anything else (or no column) is null, not marked. */
+function sizeBasisOf(v: unknown): Listing["sizeBasis"] {
+  return v === "floor" || v === "land" || v === "unclear" ? v : null;
 }
 
 function measure(v: unknown): string | number | null {
