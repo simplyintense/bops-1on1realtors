@@ -1,9 +1,11 @@
 import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { leadsView, sentAlertKeys, type LeadsView } from "../flow/automatch-leads.ts";
-import { agentIdOf } from "../flow/automatch-scope.ts";
+import { agentIdOf, parseOwnerAgentFilter } from "../flow/automatch-scope.ts";
 import { runtimeEnv } from "../flow/env.ts";
 import { bandOf } from "../flow/automatch.ts";
+import { previouslyEmailed, type PreviouslyEmailedRow } from "../flow/previously-emailed.ts";
 import { automatchRun, scopeAutomatch, type AutomatchRow, type ScopedAutomatch, type StaffOptions } from "./automatch.ts";
+import { previouslyAsksOf } from "./previously-emailed.ts";
 import { periskopeRoot } from "./periskope-root.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
 
@@ -14,6 +16,8 @@ import { PeriskopeStore } from "./periskope-store.ts";
  *
  * The pairs and stats are scoped the same way as the page's (scopeAutomatch): the cards are built from the pairs this viewer
  * may see, so the list and the cards agree when an owner filters by agent.
+ *
+ * Also the "Previously emailed" rows (flow/previously-emailed.ts): alerts that went out and whose match is no longer an active strong one.
  *
  * Writes: only Bops's own first-seen record for each strong pair (match-seen.jsonl, which the stale rule reads). Nothing is sent,
  * nothing is written to the CRM, and nothing calls out beyond the read-only Automatch matching.
@@ -33,16 +37,16 @@ export async function staffLeads(o: LeadOptions): Promise<LeadsView> {
  * Automatch pairs and lead cards from a single matching run. The Automatch page used to call staffAutomatch and
  * staffLeads separately, which scored the same demand twice.
  */
-export async function staffAutomatchWithLeads(o: LeadOptions): Promise<{ owner: false } | ({ owner: boolean } & ScopedAutomatch & { leads: LeadsView })> {
+export async function staffAutomatchWithLeads(o: LeadOptions): Promise<{ owner: false } | ({ owner: boolean } & ScopedAutomatch & { leads: LeadsView; previously: PreviouslyEmailedRow[] })> {
   const env = o.env ?? runtimeEnv();
   if (!o.email && !ownerAllowed(null, env)) return { owner: false };
   return loadAutomatchWithLeads({ ...o, env });
 }
 
-async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean } & ScopedAutomatch & { leads: LeadsView }> {
+async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean } & ScopedAutomatch & { leads: LeadsView; previously: PreviouslyEmailedRow[] }> {
   const env = o.env ?? runtimeEnv();
   const now = o.now ?? new Date();
-  const { result, agents } = await automatchRun({ ...o, env, now });
+  const { result, agents, listings, demand } = await automatchRun({ ...o, env, now });
   const store = new PeriskopeStore(o.root ?? periskopeRoot(env));
   store.recordMatchSeen(
     result.pairs.filter((p) => bandOf(p.score) === "strong" && p.ask.postId).map((p) => ({ requestId: p.ask.postId as string, listingKey: p.listingKey, at: now.toISOString() })),
@@ -60,7 +64,18 @@ async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean 
     attention: o.attention,
     alerted: sentAlertKeys(store.automatchAlertSentRows()),
   });
-  return { owner, ...view, leads };
+  // Alerts that went out and whose match is no longer an active strong one, with why. Display only: nothing here sends.
+  const previously = previouslyEmailed({
+    sent: store.automatchAlertSentRows(),
+    pairs: result.pairs,
+    listings,
+    agentNames: new Map(agents.flatMap((a) => (a.name ? [[a.id, a.name] as const] : []))),
+    asks: previouslyAsksOf(demand),
+    statuses: store.matchStatuses(),
+    me: { owner, agentId },
+    agentFilter: parseOwnerAgentFilter(owner, o.agentFilter),
+  });
+  return { owner, ...view, leads, previously };
 }
 
 /**

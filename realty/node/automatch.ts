@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
+import { applySizeGate, type SizeHold } from "../flow/size-gate.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
@@ -45,6 +46,8 @@ export type AutomatchRow = {
   reason: string;
   /** The WhatsApp sender is a 1on1 agent: tagged on the page, not emailed as an alert. */
   ourAgent?: boolean;
+  /** The square footage gate holds this row for the agent to confirm (or verify) before it is sent. Never emailed. */
+  sizeHold?: SizeHold;
   ask: AutomatchAskRow;
   listing: {
     title: string;
@@ -100,7 +103,11 @@ export type AutomatchResult = {
   pairs: AutomatchRow[];
 };
 
-export type AutomatchOpts = { env?: Env; root?: string; seam?: CrmSeam; fetcher?: typeof fetch; areas?: AreaResolver; now?: Date };
+/**
+ * `sizeGate: false` leaves the square footage check out (the dry-run comparison only, realty/cli/size-gate-dry-run.ts). Absent or true is
+ * the desk's rule: a pair the gate excludes is dropped from every count and list, and a held one is marked.
+ */
+export type AutomatchOpts = { env?: Env; root?: string; seam?: CrmSeam; fetcher?: typeof fetch; areas?: AreaResolver; now?: Date; sizeGate?: boolean };
 
 /** What a signed-in staff member is shown: the matching run's totals, and the pairs they may see (scopeAutomatch). */
 export type ScopedAutomatch = Omit<AutomatchResult, "dedupe"> & {
@@ -163,7 +170,9 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const knowledge = withTaught(resolveAreaKnowledge(join(dirname(root), "area-knowledge.json")), areaTaught);
   // DESK_CONTROLLED_PLACES: the CRM's place list, with the Desk's taught names as extra aliases (null with the flag off).
   const places = crm.places ? crm.places.withTaughtAliases(aliasesOf(taught)) : null;
-  const scored = await automatchPairs(asks, active, areas, o.now ?? new Date(), knowledge, places);
+  const scoredAll = await automatchPairs(asks, active, areas, o.now ?? new Date(), knowledge, places);
+  // The square footage gate (size-gate.ts) comes before the feedback, the folding and the counts, so an excluded pair vanishes from all of them.
+  const scored = o.sizeGate === false ? scoredAll : applySizeGate(scoredAll);
   // The agents' feedback (flow/agent-feedback.ts) changes what's matched, before the folding and the bands.
   const postIdOf = (askId: string) => {
     const m = byId.get(askId)?.messageIds[0];
@@ -241,6 +250,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
       fingerprint: listingFingerprint(p.listing),
     },
     listingKey: ourListingKey(p.listing),
+    ...(p.sizeHold ? { sizeHold: p.sizeHold } : {}),
   };
 }
 
