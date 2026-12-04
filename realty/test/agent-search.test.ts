@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { AGENT_NOTES_MAX, AGENT_ROW_KEYS, agentRow, agentSearch, agentSnapshot, bearerOk, deskPostUrl, externalRow, hitDate, inDateRange, mergeExternal, sameListing, sameSecret, snapshotGroups, type AgentRequest, type Env, type ListingKey } from "../node/agent-search.ts";
+import { AGENT_NOTES_MAX, AGENT_ROW_KEYS, agentRow, agentSearch, agentSnapshot, bearerOk, deskPostUrl, externalPlan, externalRow, hitDate, inDateRange, mergeExternal, sameListing, sameSecret, snapshotGroups, type AgentRequest, type Env, type ListingKey } from "../node/agent-search.ts";
 import type { DeskCriteria, DeskResult } from "../flow/market-desk.ts";
 import type { CoBrokeHit } from "../flow/market-search.ts";
 import { GATE_OPEN_PATHS } from "../../lib/gate.ts";
 import { PeriskopeStore, requestIdOf } from "../node/periskope-store.ts";
-import { withSearchStore, type SearchRow } from "../node/search-store.ts";
+import { searchInputFrom, withSearchStore, type SearchRow } from "../node/search-store.ts";
 
 // Invented data only: made-up agents, 555-style numbers, invented listings, groups, chats and text.
 const SENDER = "+18685550101";
@@ -591,6 +591,24 @@ test("external rows: a stable ext: id from the url (or source and title)", () =>
   assert.match(noUrl.id, /^ext:[0-9a-f]{16}$/);
   assert.notEqual(noUrl.id, a.id);
   assert.equal(noUrl.url, null);
+});
+
+test("externalPlan: typed property types are the same as the canonical market type", () => {
+  const typeOf = (type: string) => {
+    const plan = externalPlan(searchInputFrom({ area: "Maraval", type }));
+    assert.equal("criteria" in plan, true, type);
+    return "criteria" in plan ? plan.criteria.propertyType : null;
+  };
+  for (const t of ["house", "apartment", "townhouse", "land", "commercial"]) {
+    assert.equal(typeOf(t), t, t);
+  }
+  for (const value of ["Office", "office", " OFFICE ", "Commercial unit or building"]) {
+    assert.equal(typeOf(value), "commercial", value);
+    assert.equal(typeOf(value), typeOf("commercial"), value);
+  }
+  assert.equal(typeOf("land"), "land");
+  const skipped = externalPlan(searchInputFrom({ area: "Maraval", type: "villa" }));
+  assert.equal("skip" in skipped, true);
 });
 
 test("criteria: area (or development), price, beds, type, listing type and currency 'any' go to the market; q is applied to the hits", async () => {

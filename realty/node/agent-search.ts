@@ -3,6 +3,7 @@ import { areaKey } from "../flow/areas.ts";
 import { publicBaseUrl } from "../flow/admin-digest.ts";
 import type { DeskCriteria, DeskResult, PropertyType } from "../flow/market-desk.ts";
 import { parseListingType } from "../flow/knowledge.ts";
+import { marketTypeOf } from "../flow/property-category.ts";
 import type { CoBrokeHit } from "../flow/market-search.ts";
 import { staffMarketSearch } from "./market-desk.ts";
 import { requestIdOf } from "./periskope-store.ts";
@@ -196,7 +197,6 @@ const bad = (error: string): AgentReply => ({ status: 400, body: { error } });
 
 export type ExternalStatus = "ok" | "not-configured" | "error" | "skipped";
 export type ExternalSource = "whatsapp" | "external" | "all";
-export const AGENT_PROPERTY_TYPES: readonly PropertyType[] = ["house", "apartment", "townhouse", "land", "commercial"];
 const PRICE_TOLERANCE = 0.02;
 
 /** A market hit in the supply row shape: the listing's own fields, the site and url, and the listing agent's contact. */
@@ -305,7 +305,7 @@ export function externalPlan(input: SearchInput): { criteria: DeskCriteria; word
   if (input.listingType === "shortlet") return { skip: "Shortlet listings are not on the market search." };
   let propertyType: PropertyType | null = null;
   if (input.type) {
-    propertyType = AGENT_PROPERTY_TYPES.find((t) => t === input.type!.toLowerCase()) ?? null;
+    propertyType = marketTypeOf(input.type);
     if (!propertyType) return { skip: "That property type is not on the market search." };
   }
   const area = (input.area || input.development || "").trim();

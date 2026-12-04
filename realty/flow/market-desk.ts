@@ -1,5 +1,6 @@
 import { areaKey, type AreaLookup, type AreaResolver } from "./areas.ts";
 import { hitsFromToolResult, MarketClient, type CoBrokeHit, type MarketConfig } from "./market-search.ts";
+import { marketTypeOf } from "./property-category.ts";
 
 /**
  * The staff market search (app/realty/market and /api/realty/market/search): other agencies' listings for an area,
@@ -18,7 +19,6 @@ import { hitsFromToolResult, MarketClient, type CoBrokeHit, type MarketConfig } 
 export type Currency = "TTD" | "USD" | "any";
 
 export type PropertyType = "house" | "apartment" | "townhouse" | "land" | "commercial";
-const PROPERTY_TYPES: readonly PropertyType[] = ["house", "apartment", "townhouse", "land", "commercial"];
 
 export type DeskCriteria = {
   area: string;
@@ -68,7 +68,7 @@ export function criteriaFromParams(p: URLSearchParams): DeskCriteria {
     bedsMax: beds("bedsMax"),
     priceMin: num("priceMin"),
     priceMax: num("priceMax"),
-    propertyType: PROPERTY_TYPES.find((t) => t === propertyType) ?? null,
+    propertyType: marketTypeOf(propertyType),
     currency: currency === "TTD" || currency === "USD" ? currency : "any",
   };
 }

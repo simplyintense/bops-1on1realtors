@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { periskopeRoot } from "./periskope-root.ts";
 import { searchInputFrom, withSearchStore, type SearchInput } from "./search-store.ts";
 import { staffMarketSearch } from "./market-desk.ts";
-import type { DeskCriteria, DeskResult, PropertyType } from "../flow/market-desk.ts";
+import type { DeskCriteria, DeskResult } from "../flow/market-desk.ts";
+import { marketTypeOf } from "../flow/property-category.ts";
 import { marketConfigFromEnv } from "../flow/market-search.ts";
 import { runtimeEnv } from "../flow/env.ts";
 
@@ -24,7 +25,6 @@ const PAGE_CAP = 100;
 const DEFAULT_LIMIT = 25;
 const TEXT_CAP = 12_000;
 const MAX_AREA_CHARS = 80;
-const PROPERTY_TYPES: readonly PropertyType[] = ["house", "apartment", "townhouse", "land", "commercial"];
 
 /** Whether the market search is set up on this install (the same settings as the staff search). */
 export const marketSearchOn = () => marketConfigFromEnv(runtimeEnv()) !== null;
@@ -137,7 +137,7 @@ function marketCriteria(a: Args): DeskCriteria {
     bedsMax: whole(a.beds_max),
     priceMin: whole(a.price_min),
     priceMax: whole(a.price_max),
-    propertyType: PROPERTY_TYPES.find((t) => t === type) ?? null,
+    propertyType: typeof type === "string" ? marketTypeOf(type) : null,
     currency: currency === "TTD" || currency === "USD" ? currency : "any",
   };
 }
