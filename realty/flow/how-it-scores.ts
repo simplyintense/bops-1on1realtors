@@ -104,9 +104,9 @@ function recencyDetail(): string {
 
 function furnishingNoPenaltyLine(): string {
   if (ffeVsFf === 0) {
-    return "FF and FFE are treated as the same: no penalty either way. Semi-furnished (SF), flexible wording such as “FF or SF”, posts that do not say, and sales get no furnishing penalty.";
+    return "FF and FFE are treated as the same: no penalty either way. Flexible wording such as “FF or SF”, posts that do not say, and sales get no furnishing penalty, and a request that asks for SF or UF takes no penalty against an SF listing.";
   }
-  return `An FFE listing fully meets an FF request (no penalty). An FFE request against a plain FF listing loses ${pointsWord(ffeVsFf)}. Semi-furnished (SF), flexible wording such as “FF or SF”, posts that do not say, and sales get no furnishing penalty.`;
+  return `An FFE listing fully meets an FF request (no penalty). An FFE request against a plain FF listing loses ${pointsWord(ffeVsFf)}. Flexible wording such as “FF or SF”, posts that do not say, and sales get no furnishing penalty, and a request that asks for SF or UF takes no penalty against an SF listing.`;
 }
 
 export function scoreFactors(): ScoreFactor[] {
@@ -297,7 +297,7 @@ export function howItScoresGuide(): HowItScoresGuide {
     recency: RECENCY_TIERS.map(([maxDays, points]) => ({ maxDays, points })),
     noPenalty: [
       furnishingNoPenaltyLine(),
-      `A furnished or FFE request against an unfurnished rental (or the other way around) loses ${pointsWord(hardMismatch)}, and the score cannot reach a strong match (it is capped at ${FURNISHING_MISMATCH_SCORE_CAP}). A listing marked “furnishing flexible” (the owner is willing to furnish or unfurnish) takes no furnishing penalty and no cap.`,
+      `A furnished or FFE rental request is not shown a semi-furnished or unfurnished listing at all (a listing marked “furnishing flexible”, or with no furnishing listed, is still shown). An unfurnished request against a furnished or FFE rental loses ${pointsWord(hardMismatch)}, and the score cannot reach a strong match (it is capped at ${FURNISHING_MISMATCH_SCORE_CAP}). A listing marked “furnishing flexible” (the owner is willing to furnish or unfurnish) takes no furnishing penalty and no cap.`,
       `A request for only a house against an apartment or condo, a request for a standalone house against a townhouse or apartment, or a request for only an apartment against a house loses ${pointsWord(KIND_MISMATCH_PENALTY)}. When the listing's title names no kind, its CRM style counts: a house-only or standalone request against an apartment-or-townhouse listing loses the same, and an apartment request against a house listing does too. A request that names more than one kind, a villa, or “home” alone, and a listing whose type is not known, take no penalty.`,
       "A missing budget, price, area check, bedroom count, or posted date simply scores 0 for that part — it is not an extra penalty. A missing lot size, on either side, is different: the lot part is left out altogether, so it neither adds nor takes away.",
       "A WhatsApp post that lists several clients is stored as one request that mixes them. Until the parser splits such posts, the few known ones are held: they still show here, but are never emailed. The score is not changed.",

@@ -8,7 +8,7 @@ import { categoryOfListing, categoryOfRequest, fitsOurListing, listingTtd, ourAr
 import { nearbyDriveLabel } from "./taught-areas.ts";
 import { namedInListing, placeAreaRelation, type PlaceDirectory } from "./places.ts";
 import { sameDemandIdentity, demandIdentityOf, sameSender, withinFoldWindow } from "./demand-identity.ts";
-import { FURNISHING_MISMATCH_SCORE_CAP, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
+import { FURNISHING_MISMATCH_SCORE_CAP, furnishedAskMissesListing, furnishingMismatchPenalty, listingIsFurnishingFlexible } from "./furnishing.ts";
 import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
 import type { FeatureCode } from "./search-filters.ts";
@@ -36,10 +36,11 @@ import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeH
  *               side has no lot size the part is absent: no points and no penalty, and the pair is scored exactly as before. Floor
  *               area is read and stored but not scored.
  * The parts add up to at most 100 and the score is their rounded sum. With the lot part present the sum is out of 125, so it is
- * scaled by 100/125 (totalScore): a pair is measured against what could be checked, and STRONG and FAIR keep their meaning. On a rental, a furnished/FFE vs unfurnished mismatch
- * (either direction) then takes off 15 (FURNISHING_MISMATCH_PENALTY), and the score is capped below strong
+ * scaled by 100/125 (totalScore): a pair is measured against what could be checked, and STRONG and FAIR keep their meaning. A furnished/FFE rental ask is never paired with a semi-furnished or unfurnished listing (furnishedAskMissesListing:
+ * a miss, so the pair is left out). On a rental, an unfurnished ask against a furnished/FFE listing
+ * then takes off 15 (FURNISHING_MISMATCH_PENALTY), and the score is capped below strong
  * (FURNISHING_MISMATCH_SCORE_CAP, 74) so it cannot be emailed as a strong match. A listing marked furnishing-flexible
- * (willing to furnish or unfurnish) takes no penalty and no cap. FF and FFE score the same both ways. Semi-furnished,
+ * (willing to furnish or unfurnish) takes no penalty, no cap and no exclusion. FF and FFE score the same both ways. Semi-furnished asks,
  * flexible, unknown or null, same-state, and sales are unchanged. A typeless ask that names bedrooms is treated as
  * residential and will not match a commercial listing. The kind penalty (kindMismatchPenalty) takes off 30 (KIND_MISMATCH_PENALTY)
  * for a house-only ask against an apartment, a standalone ask against a townhouse or apartment, or an apartment-only ask against
@@ -446,7 +447,8 @@ export async function automatchPairs(
     if (!ask.area || seenAsk.has(ask.id)) continue;
     seenAsk.add(ask.id);
     const r = requestOf(ask);
-    const fits = onceById.filter((l) => fitsOurListing(r, l));
+    // A furnished (FF/FFE) rental ask is never paired with a semi-furnished or unfurnished listing (furnishing.ts): a miss, not a penalty.
+    const fits = onceById.filter((l) => fitsOurListing(r, l) && !furnishedAskMissesListing(ask.listingType, ask.furnishing, l));
     if (fits.length) work.push({ ask, area: ask.area, fits });
   }
   // The names ourAreaContext will resolve, looked up first a few at a time: a cold resolver was one network call after another.

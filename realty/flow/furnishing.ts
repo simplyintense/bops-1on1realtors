@@ -170,3 +170,22 @@ export function furnishingMismatchPenalty(
   }
   return { points: 0, text: null };
 }
+
+/**
+ * A furnished (FF) or furnished-and-equipped (FFE) rental ask is not shown a semi-furnished (SF) or unfurnished (UF) listing at all:
+ * the pair is left out of Auto-Match (a miss, not a penalty). Rentals only. A listing marked furnishing-flexible, a listing whose
+ * furnishing is blank or unknown, and an ask that is unknown, flexible ("FF or SF") or semi are never excluded. The other way round
+ * (a UF ask against an FF listing) keeps the 15-point penalty and the cap of furnishingMismatchPenalty.
+ */
+export function furnishedAskMissesListing(
+  listingType: "sale" | "rent",
+  askText: string | null | undefined,
+  l: { furnishing?: string | null; furnishingFlexible?: boolean; amenities?: string[] | string | null },
+): boolean {
+  if (listingType !== "rent") return false;
+  const ask = parseFurnishing(askText);
+  if (ask !== "furnished" && ask !== "ffe") return false;
+  if (listingIsFurnishingFlexible(l)) return false;
+  const listing = parseFurnishing(l.furnishing);
+  return listing === "semi" || listing === "unfurnished";
+}
