@@ -96,6 +96,28 @@ function budgetOf(cur: string | undefined, num: string, mult: string | undefined
 
 /** A range is money when the range itself has a currency or multiplier, or "budget"/"price"/"rent" sits right before it. */
 const BUDGET_WORD_BEFORE = /\b(?:budget|price|asking|rent|rental)\b[^\d\n]{0,12}$/i;
+const BUDGET_PHRASE_AT = /^(?:budget|max|maximum|up to|under|around|about)\b/i;
+const SALE_WORDS = /\b(?:for\s+sale|sale|sell|selling|buy|buying|buyer|purchase|purchasing|mortgage)\b/i;
+const RENT_WORDS = /\b(?:rent|rents|rental|rentals|renting|lease|leasing|to let|monthly|short[\s-]?(?:let|term)s?|holiday)\b|\b(?:per|a|each)\s+(?:month|mth|week|night)\b|\/\s?(?:month|mth|mo|week|night)\b/i;
+/** What follows a figure that makes it a size, a rate or a count, not a budget: "budget 2 bed", "$1.9/sq ft", "$2 per sq ft". */
+const UNIT_AFTER = /^\s?(?:\/|[-–]\s?\d|bed|br\b|bd\b|bath|sq|sf\b|ft\b|acre|x\b|by\b|people|person|%|per\s+(?:sq|sf|ft|acre|m2))/i;
+
+/**
+ * Sale shorthand: a bare small figure in a budget is millions. "Max $1.9", "budget 2.5" and "$2" in a sale message are TT$1.9m,
+ * TT$2.5m and TT$2m. Only a decimal under 100, or a whole number from 1 to 9 with a $ sign; only with no multiplier already
+ * (k, m, mil); and only when the message has no rent, monthly, short-let or per-unit word and the figure is not a size or a rate.
+ * A bare "budget 2.7" with no $ and no sale word is left as it is: the teach path asks what it means. Returns the multiplier for
+ * amount(), or undefined to read the figure as it is.
+ */
+function saleShorthand(nums: string[], hasCur: boolean, text: string, at: number, end: number): "m" | undefined {
+  const fits = nums.every((n) => {
+    const v = Number(n.replace(/,/g, ""));
+    return n.includes(".") ? v > 0 && v < 100 : hasCur && v >= 1 && v <= 9;
+  });
+  if (!fits || RENT_WORDS.test(text) || UNIT_AFTER.test(text.slice(end))) return undefined;
+  const budgetPhrase = BUDGET_PHRASE_AT.test(text.slice(at, end)) || BUDGET_WORD_BEFORE.test(text.slice(Math.max(0, at - 30), at));
+  return SALE_WORDS.test(text) || (hasCur && budgetPhrase) ? "m" : undefined;
+}
 
 export function findBudget(text: string): Budget | null {
   // PHONE (the phone finder above) marks spans like "332-4780", "868-719-5976", "(868) 719-5976", "+1 868 …".
@@ -107,7 +129,9 @@ export function findBudget(text: string): Budget | null {
     if (phones.some(([s, e]) => at < e && s < end)) continue;
     // Groups: 1 cur, 2 num, 3 mult, 4 cur, 5 num, 6 mult, 7 period. "3-4 bedrooms" has neither.
     if (!(r[1] || r[3] || r[4] || r[6]) && !BUDGET_WORD_BEFORE.test(text.slice(Math.max(0, at - 30), at))) continue;
-    const unit = r[6] ?? r[3];
+    // A range of decimals ("budget 1.9-2.5"), or of $ figures from 1 to 9, in a sale message is millions too: unit is then the shorthand.
+    const shorthand = r[3] || r[6] ? undefined : saleShorthand([r[2], r[5]], !!(r[1] || r[4]), text, at, end);
+    const unit = r[6] ?? r[3] ?? shorthand;
     const lo = amount(r[2], r[3] ?? unit);
     const hi = amount(r[5], r[6] ?? unit);
     if (hi >= 1000 && lo <= hi) {
@@ -131,7 +155,8 @@ export function findBudget(text: string): Budget | null {
   if (s) {
     // Groups: [1 cur, 2 num, 3 mult, 4 period] | [5 cur, 6 num, 7 mult, 8 period] | [9 num, 10 mult, 11 period, 12 cur]
     const [cur, num, mult, per] = s[2] ? [s[1], s[2], s[3], s[4]] : s[6] ? [s[5], s[6], s[7], s[8]] : [s[12], s[9], s[10], s[11]];
-    return budgetOf(cur, num, mult, per, s[0], text, s.index);
+    const shorthand = mult ? undefined : saleShorthand([num], !!cur, text, s.index, s.index + s[0].length);
+    return budgetOf(cur, num, mult ?? shorthand, per, s[0], text, s.index);
   }
   const c = COMPACT_AMOUNT.exec(text);
   if (c) return budgetOf(c[1], c[2], c[3], c[4], c[0], text, c.index);
