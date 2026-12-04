@@ -13,11 +13,11 @@ import { closestPlace, placeCandidates, placeSnippets, type PlaceCandidate, type
 import type { FlagInput, FlaggedMatch } from "../flow/flag-match.ts";
 import { looksLikeEmptyListingAsk, reparsePost, type KindOverride, type PostRecord } from "../flow/periskope.ts";
 import { findSizesDetailed } from "../flow/size.ts";
+import { confirmedSizeFirst, searchSizeFilterVerdict } from "../flow/size-gate.ts";
 import {
   FEATURE_CODES,
   FEATURE_TEXT,
   FURNISHED_CODES,
-  LOT_UNIT_SQFT,
   STYLE_RULES,
   STYLES,
   USAGE_RULES,
@@ -159,6 +159,8 @@ export type SearchRow = {
   floorSqftMax?: number | null;
   lotSqftMin?: number | null;
   lotSqftMax?: number | null;
+  /** Set only when a size filter is asked and this row's size can't be compared (none stated, or a range): kept, listed after the confirmed rows. */
+  sizeUnconfirmed?: true;
   type: string | null;
   listingType: string | null;
   intent: string | null;
@@ -201,16 +203,28 @@ export type SearchInput = {
   usage?: UsageKey;
   features?: FeatureCode[];
   furnishedStatus?: FurnishedCode;
-  /** Floor area, sq ft: the post states at least (min) or at most (max) this much. Rows with no floor area stated are left out. */
+  /**
+   * Floor area, sq ft: the post states at least (min) or at most (max) this much. A row whose floor is KNOWN and outside the bound is
+   * left out; a row with no floor, or a range, is kept and flagged sizeUnconfirmed (listed after the confirmed rows).
+   */
   minSquareFeet?: number;
   maxSquareFeet?: number;
-  /** Lot size in lotSizeUnit (required with either bound). Compared in sq ft; rows with no lot stated are left out. */
+  /**
+   * Lot size in lotSizeUnit (required with either bound). Compared in sq ft. Same rule as the floor: a known lot outside the bound is
+   * left out; a row with no lot, or a range, is kept and flagged sizeUnconfirmed.
+   */
   minLotSize?: number;
   maxLotSize?: number;
   lotSizeUnit?: LotUnit;
 };
 
 export type SearchResult = { kind: Tab; total: number; limit: number; offset: number; rows: SearchRow[] };
+
+/**
+ * The most rows a size-filtered search reads before judging their size in memory (newest first, so the oldest matches are not
+ * read past this). The WhatsApp store is small; this only bounds an unlikely full scan.
+ */
+export const SIZE_FILTER_SCAN_CAP = 10_000;
 
 /* ---------------- normalizing and classifying (pure) ---------------- */
 
@@ -1312,15 +1326,10 @@ export class SearchStore {
     if (input.style) addRule(STYLE_RULES[input.style]);
     if (input.usage) addRule(USAGE_RULES[input.usage]);
     for (const f of input.features ?? []) add("id IN (SELECT record_id FROM search_text WHERE search_text MATCH ? AND tab = ?)", ftsPhrases(FEATURE_TEXT[f]), kind);
-    // Floor size: a row with no floor stated has NULL here, so it is left out when either bound is set.
-    if (input.minSquareFeet != null) add("COALESCE(floor_sqft_max, floor_sqft_min) >= ?", input.minSquareFeet);
-    if (input.maxSquareFeet != null) add("COALESCE(floor_sqft_min, floor_sqft_max) <= ?", input.maxSquareFeet);
-    if (input.minLotSize != null || input.maxLotSize != null) {
-      if (!input.lotSizeUnit) throw new SearchInputError("lotSizeUnit (acres or sq_ft) is needed with a lot size bound.");
-      const f = LOT_UNIT_SQFT[input.lotSizeUnit];
-      if (input.minLotSize != null) add("COALESCE(lot_sqft_max, lot_sqft_min) >= ?", Math.round(input.minLotSize * f));
-      if (input.maxLotSize != null) add("COALESCE(lot_sqft_min, lot_sqft_max) <= ?", Math.round(input.maxLotSize * f));
-    }
+    // Size bounds are not in SQL: a row with no size stated is kept (flagged), so they are judged in memory below.
+    const lotBounded = input.minLotSize != null || input.maxLotSize != null;
+    if (lotBounded && !input.lotSizeUnit) throw new SearchInputError("lotSizeUnit (acres or sq_ft) is needed with a lot size bound.");
+    const sizeBounded = input.minSquareFeet != null || input.maxSquareFeet != null || lotBounded;
     if (input.excludeStatus) where.push(NOT_HIDDEN);
     if (input.furnishedStatus) {
       // Two phases: the rows the other filters leave are read here for their furnished wording (notes and text, as the Desk reads
@@ -1337,12 +1346,29 @@ export class SearchStore {
     const table = TABLE[kind];
     const limit = input.limit ?? 100;
     const offset = input.offset ?? 0;
-    const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} ${whereSql}`).get(...args)?.n ?? 0);
-    const rows = this.db
-      .prepare(`SELECT * FROM ${table} ${whereSql} ORDER BY last_sent_at DESC, id ASC LIMIT ? OFFSET ?`)
-      .all(...args, limit, offset)
+    const order = "ORDER BY last_sent_at DESC, id ASC";
+    if (!sizeBounded) {
+      const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} ${whereSql}`).get(...args)?.n ?? 0);
+      const rows = this.db
+        .prepare(`SELECT * FROM ${table} ${whereSql} ${order} LIMIT ? OFFSET ?`)
+        .all(...args, limit, offset)
+        .map((r) => toSearchRow(r, kind));
+      return { kind, total, limit, offset, rows };
+    }
+    // Size bounded: read the matching rows (newest first, capped), judge each size in memory, drop the known-out ones, flag the
+    // unconfirmed, list the confirmed rows first, then page. So page 1 is confirmed-only while there are enough of them.
+    const matched = this.db
+      .prepare(`SELECT * FROM ${table} ${whereSql} ${order} LIMIT ?`)
+      .all(...args, SIZE_FILTER_SCAN_CAP)
       .map((r) => toSearchRow(r, kind));
-    return { kind, total, limit, offset, rows };
+    const judged: SearchRow[] = [];
+    for (const r of matched) {
+      const verdict = searchSizeFilterVerdict(r, input);
+      if (verdict === "out") continue;
+      judged.push(verdict === "unconfirmed" ? { ...r, sizeUnconfirmed: true } : r);
+    }
+    const ordered = confirmedSizeFirst(judged, (r) => r.sizeUnconfirmed === true);
+    return { kind, total: ordered.length, limit, offset, rows: ordered.slice(offset, offset + limit) };
   }
 
   /**

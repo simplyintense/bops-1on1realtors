@@ -89,6 +89,8 @@ export type AgentRow = Pick<SearchRow, Exclude<(typeof AGENT_ROW_KEYS)[number], 
   region: string | null;
   source: "whatsapp";
   deskUrl: string | null;
+  /** Present (true) only when a size filter is asked and this row's size can't be compared. Absent otherwise. */
+  size_unconfirmed?: true;
 };
 
 /** The reply's `place` key: how the area was read ({name, kind, region}), when it named a CRM place. Nothing otherwise. */
@@ -148,7 +150,8 @@ export function deskPostUrl(base: string, messageIds: readonly string[]): string
 
 /**
  * The WhatsApp row: exactly AGENT_ROW_KEYS, the notes clipped, the furnished code, the place and region (null without a place list),
- * and the source and deskUrl. Never the text, the wording it was read from, the group or the chat.
+ * the source and deskUrl, and size_unconfirmed: true only when the row was flagged by a size filter. Never the text, the wording it
+ * was read from, the group or the chat.
  */
 export function agentRow(row: SearchRow, base: string, places: PlaceIndex | null = null): AgentRow {
   const out: Record<string, unknown> = {};
@@ -157,6 +160,7 @@ export function agentRow(row: SearchRow, base: string, places: PlaceIndex | null
   const where = rowPlaceOf(places, row);
   return {
     ...out,
+    ...(row.sizeUnconfirmed ? { size_unconfirmed: true as const } : {}),
     furnishing: furnishedCodeOf(row.notes, row.originalText),
     place: where.place,
     region: where.region,

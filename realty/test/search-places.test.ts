@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { agentSearch, agentSnapshot, WHATSAPP_ONLY_REASON, type AgentRequest, type Env } from "../node/agent-search.ts";
-import { SearchInputError, searchInputFrom, withSearchStore } from "../node/search-store.ts";
+import { SearchInputError, searchInputFrom, withSearchStore, type SearchInput } from "../node/search-store.ts";
 import { readAreaFilter } from "../node/search-places.ts";
 import { searchPlaceDirectory } from "../node/crm-shared.ts";
 import { areaPlaceFilter, rowPlaceOf } from "../flow/search-places.ts";
@@ -294,20 +294,65 @@ test("furnishedStatus: exact codes from the post's wording (FF is not FFE); flex
   assert.throws(() => searchInputFrom(new URLSearchParams("furnishedStatus=flexible")), SearchInputError);
 });
 
-test("floor size: min is the stated floor at least X, max is at most X; a row with no floor is left out of either", () => {
+test("floor size: a known floor outside the bound is left out; a row with no floor is kept and flagged size unconfirmed", () => {
   const root = world();
-  assert.deepEqual(letters(root, { minSquareFeet: "2000" }), ["A", "C", "F"]);
-  assert.deepEqual(letters(root, { min_square_feet: "2,000" }), ["A", "C", "F"], "commas and snake_case");
-  assert.deepEqual(letters(root, { maxSquareFeet: "1500" }), ["B", "E"], "B states 900 only, and 900 is at most 1500");
-  assert.deepEqual(letters(root, { minSquareFeet: "1000", maxSquareFeet: "6000" }), ["A", "C", "E"], "both bounds together; D and G have no floor");
+  assert.deepEqual(letters(root, { minSquareFeet: "2000" }), ["A", "C", "D", "F", "G"], "B (900) and E (1500) are known and below; D and G have no floor");
+  assert.deepEqual(letters(root, { min_square_feet: "2,000" }), ["A", "C", "D", "F", "G"], "commas and snake_case");
+  assert.deepEqual(letters(root, { maxSquareFeet: "1500" }), ["B", "D", "E", "G"], "B (900) and E (1500) fit; A, C and F are known and above");
+  assert.deepEqual(letters(root, { minSquareFeet: "1000", maxSquareFeet: "6000" }), ["A", "C", "D", "E", "G"], "F (12,000) and B (900) are out; D and G have no floor");
 });
 
-test("lot size: acres and sq ft compare as sq ft; 2 acres is 87,120; a row with no lot is left out", () => {
+test("size filter: confirmed-size rows come first (newest first within each group), then unconfirmed; only the unconfirmed are flagged", () => {
   const root = world();
-  assert.deepEqual(letters(root, { minLotSize: "2", lotSizeUnit: "acres" }), ["C", "D", "F"], "C's lot is exactly 2 acres (87,120 sq ft)");
-  assert.deepEqual(letters(root, { minLotSize: "87120", lotSizeUnit: "sq_ft" }), ["C", "D", "F"]);
-  assert.deepEqual(letters(root, { maxLotSize: "1", lot_size_unit: "acres" }), ["A"], "one acre is 43,560 sq ft");
-  assert.deepEqual(letters(root, { minLotSize: "90000", lotSizeUnit: "sq_ft" }), ["D", "F"]);
+  const rowsOf = (input: Partial<SearchInput>) => withSearchStore(root, (store) => store.search({ kind: "supply", limit: 100, ...input }).rows);
+  // Newest first: G, F, E, D, C, B, A (one day apart). Floor >= 2000: confirmed F, C, A; unconfirmed G, D.
+  const floor = rowsOf({ minSquareFeet: 2000 });
+  assert.deepEqual(floor.map((r) => r.messageIds[0].replace("msg-", "")), ["F", "C", "A", "G", "D"]);
+  assert.deepEqual(
+    floor.map((r) => r.sizeUnconfirmed ?? null),
+    [null, null, null, true, true],
+    "absent on the confirmed rows, true on the unconfirmed",
+  );
+  // Lot >= 2 acres: confirmed C, F, D (D is 5 acres, newer than C); unconfirmed G, E, B.
+  const lot = rowsOf({ minLotSize: 2, lotSizeUnit: "acres" });
+  assert.deepEqual(lot.map((r) => r.messageIds[0].replace("msg-", "")), ["F", "D", "C", "G", "E", "B"]);
+  assert.deepEqual(lot.map((r) => r.sizeUnconfirmed ?? null), [null, null, null, true, true, true]);
+  // No size filter: nothing is flagged and the order is the plain recency order.
+  const plain = rowsOf({});
+  assert.deepEqual(plain.map((r) => r.messageIds[0].replace("msg-", "")), ["G", "F", "E", "D", "C", "B", "A"]);
+  assert.ok(plain.every((r) => r.sizeUnconfirmed === undefined));
+});
+
+test("size filter: pages are confirmed-first; unconfirmed rows spill onto later pages; total counts both", () => {
+  const root = world();
+  const page = (offset: number, limit: number) =>
+    withSearchStore(root, (store) => store.search({ kind: "supply", minSquareFeet: 2000, limit, offset }));
+  const first = page(0, 3);
+  assert.deepEqual(first.rows.map((r) => r.messageIds[0].replace("msg-", "")), ["F", "C", "A"], "page 1 is the three confirmed rows");
+  assert.ok(first.rows.every((r) => r.sizeUnconfirmed === undefined));
+  assert.equal(first.total, 5, "total is the post-filter count: three confirmed plus G and D");
+  const second = page(3, 3);
+  assert.deepEqual(second.rows.map((r) => r.messageIds[0].replace("msg-", "")), ["G", "D"]);
+  assert.ok(second.rows.every((r) => r.sizeUnconfirmed === true));
+  assert.equal(second.total, 5);
+});
+
+test("size filter: a range (2000 to 8000 sq ft) is unconfirmed, never in range or out", () => {
+  const range = supplyRow({ id: "H", area: "Maraval", type: "house", price: 1_000_000, beds: 2, text: "Invented house listing.", floor: [2000, 8000] }, 7);
+  const root = world(WITH(range));
+  assert.ok(letters(root, { minSquareFeet: "2000" }).includes("H"), "kept for a minimum it may meet");
+  assert.ok(letters(root, { maxSquareFeet: "1500" }).includes("H"), "kept for a maximum it may be under: a range is not known to be out");
+  assert.deepEqual(letters(root, { maxSquareFeet: "1500" }), ["B", "D", "E", "G", "H"]);
+  const flagged = withSearchStore(root, (store) => store.search({ kind: "supply", maxSquareFeet: 1500, limit: 100 }).rows.find((r) => r.messageIds[0] === "msg-H"));
+  assert.equal(flagged?.sizeUnconfirmed, true);
+});
+
+test("lot size: acres and sq ft compare as sq ft; 2 acres is 87,120; a known lot outside the bound is left out, no lot is kept", () => {
+  const root = world();
+  assert.deepEqual(letters(root, { minLotSize: "2", lotSizeUnit: "acres" }), ["B", "C", "D", "E", "F", "G"], "C's lot is exactly 2 acres (87,120 sq ft); A (1 acre) is out");
+  assert.deepEqual(letters(root, { minLotSize: "87120", lotSizeUnit: "sq_ft" }), ["B", "C", "D", "E", "F", "G"]);
+  assert.deepEqual(letters(root, { maxLotSize: "1", lot_size_unit: "acres" }), ["A", "B", "E", "G"], "one acre is 43,560 sq ft; C, D and F are known and above");
+  assert.deepEqual(letters(root, { minLotSize: "90000", lotSizeUnit: "sq_ft" }), ["B", "D", "E", "F", "G"], "C (87,120) is known and below");
   assert.equal(parseLotUnit("sq ft"), "sq_ft");
 });
 
