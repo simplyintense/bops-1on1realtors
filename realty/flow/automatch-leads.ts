@@ -173,18 +173,18 @@ export function groupLeadCards(cards: readonly LeadCardView[]): LeadGroupView[] 
   return [...byKey].map(([key, list]) => ({ key, requestId: list[0]?.requestId ?? "", cards: [...list].sort((a, b) => b.score - a.score) }));
 }
 
-/** Keys of Auto-Match alerts that were actually sent (kind "sent"), as `requestId|listingKey`. */
-export function sentAlertKeys(rows: readonly { requestId: string; listingKey: string; kind: string }[]): Set<string> {
-  return new Set(rows.filter((r) => r.kind === "sent").map((r) => `${r.requestId}|${r.listingKey}`));
-}
+/** A pair's keys as the alert record reads them: its request and listing key, its CRM listing id, and its folded post ids. */
+export type PairKeys = { requestId: string; listingKey: string; listingId?: string; foldedPostIds?: string[] };
+
+/** Whether an alert for the pair was actually emailed. automatch-alert.ts emailedAlertMatch builds it from the sent log. */
+export type AlertedPair = (pair: PairKeys) => boolean;
 
 /**
- * Needs attention: an alert for this pair went out under any of its post ids (requestIds: the representative's, then the folded
- * reposts'), and nobody has marked an outcome.
+ * Needs attention: an alert for this pair was actually emailed (under any of its post ids, or by its CRM listing id, see
+ * AlertedPair), and nobody has marked an outcome.
  */
-export function needsAttentionOf(requestIds: string | readonly string[], listingKey: string, follow: FollowUp | null, alerted: ReadonlySet<string>): boolean {
-  const ids = typeof requestIds === "string" ? [requestIds] : requestIds;
-  return follow == null && ids.some((id) => alerted.has(`${id}|${listingKey}`));
+export function needsAttentionOf(pair: PairKeys, follow: FollowUp | null, alerted: AlertedPair): boolean {
+  return follow == null && alerted(pair);
 }
 
 /* ---------------- Words ---------------- */
@@ -378,13 +378,13 @@ export function leadsView(
     now: Date;
     showHidden?: boolean;
     attention?: boolean;
-    alerted?: ReadonlySet<string>;
+    alerted?: AlertedPair;
   },
 ): LeadsView {
   const cards: LeadCardView[] = [];
   let hidden = 0;
   let attention = 0;
-  const alerted = o.alerted ?? new Set<string>();
+  const alerted: AlertedPair = o.alerted ?? (() => false);
   const followsByRequest = new Map<string, Record<string, FollowUp>>();
   const followsOf = (id: string): Record<string, FollowUp> => {
     let f = followsByRequest.get(id);
@@ -398,7 +398,8 @@ export function leadsView(
     // The representative's post id first, then every post the row folds: a repost's mark or alert counts for the row.
     const ids = [...new Set([requestId, ...(r.foldedPostIds ?? [])])];
     const follow = ids.map((id) => followsOf(id)[r.listingKey]).find((f): f is FollowUp => f != null) ?? null;
-    const attends = needsAttentionOf(ids, r.listingKey, follow, alerted);
+    // The CRM listing id rides with the pair, so an alert keyed by an old url still counts when the listing's url has changed.
+    const attends = needsAttentionOf({ requestId, listingKey: r.listingKey, listingId: r.listing.id, foldedPostIds: r.foldedPostIds }, follow, alerted);
     if (attends) attention += 1;
     if (o.attention && !attends) continue;
     if (isHidden(follow ?? undefined) && !o.showHidden) {

@@ -712,6 +712,13 @@ test("an alert is also keyed by the CRM listing id: a listing whose url goes (ke
   assert.equal(planAlertDispatch([otherRequest], sentUnderUrl, { enabled: true, sendExisting: false }).send.length, 1, "another request is a new pair");
 });
 
+test("a skip-reason row is still handled by the planners (never sent), though the badge and the lists do not count it as emailed", () => {
+  const row = buildAutoMatchAlert(ROW({}, {}, { id: "1179" }), BASE_OPTS);
+  const skip = [{ requestId: RID_A, listingKey: KEY_A, at: NOW.toISOString(), kind: "sent" as const, reason: "not approved for catch-up" }];
+  assert.equal(planAlertDispatch([row], skip, { enabled: true, sendExisting: true }).send.length, 0);
+  assert.equal(planOneShotSend([{ ...row, requestId: RID_A, listingKey: KEY_A }], skip).length, 0);
+});
+
 test("a record with no listing id matches by listingKey only, exactly as before", () => {
   const oldRow = [{ requestId: RID_A, listingKey: KEY_A, at: NOW.toISOString(), kind: "sent" as const }];
   const flipped = buildAutoMatchAlert(ROW({ listingKey: "title:THIRD URBAN|Our agency" }, {}, { id: "1179", url: null }), BASE_OPTS);
