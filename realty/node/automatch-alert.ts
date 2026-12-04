@@ -91,6 +91,14 @@ export type SoftLoad = {
   preview: boolean;
 };
 
+/** The per-alert tokenized Reply-To, on every alert that has a token (receiving on, secret and domain set). Others keep none. */
+function attachReplyTo(alerts: AutoMatchAlert[], env: Env): void {
+  for (const a of alerts) {
+    const replyTo = replyToForAlert(a, env);
+    if (replyTo) a.replyTo = replyTo;
+  }
+}
+
 function asInput(row: AutomatchRow, agents: readonly SeamAgent[]): AlertInput {
   const email = row.listing.agentId != null ? (agents.find((a) => a.id === row.listing.agentId)?.email ?? null) : null;
   return { ...row, agentEmail: email };
@@ -105,10 +113,7 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const opts = alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test });
   const inputs = emailable(result.pairs).map((p) => asInput(p, agents));
   const alerts = buildAutoMatchAlerts(inputs, opts);
-  for (const a of alerts) {
-    const replyTo = replyToForAlert(a, env);
-    if (replyTo) a.replyTo = replyTo;
-  }
+  attachReplyTo(alerts, env);
   const sent = store.automatchAlertSentRows();
   const enabled = alertEnabled(env);
   const sendExisting = alertSendExisting(env);
@@ -125,6 +130,7 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const preview = softAlertPreview(env);
   const live = softAlertEnabled(env) && enabled && !preview;
   const built = buildSoftAutoMatchAlerts(inputs, opts);
+  attachReplyTo(built.alerts, env);
   const softSent = store.softAlertSentRows();
   const softPlan = planSoftDispatch(built.alerts, softSent, sent, { live, preview });
   // An incomplete CRM read (an agent or listing table, or the places) fails closed: the alerts stay for the page, but nothing is planned,
@@ -378,13 +384,22 @@ export async function deliverAlerts(
   let failed = 0;
   const results: DeliveredAlert[] = [];
   let lastSentAt = 0;
+  let replyToMissing = 0;
   for (const a of alerts) {
+    // A reply-inviting alert must never go to the office address: with no token, skip it (not sent, not marked, counted as failed).
+    const replyTo = a.replyTo ?? (a.invitesReply ? replyToForAlert(a, o.env) : defaultReplyTo);
+    if (!replyTo) {
+      replyToMissing += 1;
+      failed += 1;
+      results.push({ agent: a.toName, listingTitle: a.listingTitle, ageDays: a.ageDays, requestId: a.requestId, listingKey: a.listingKey, ok: false, id: null });
+      continue;
+    }
     const wait = lastSentAt ? gapMs - (Date.now() - lastSentAt) : 0;
     if (wait > 0) await sleep(wait);
     let result: Awaited<ReturnType<typeof sendResendEmail>> | undefined;
     for (let attempt = 0; attempt <= ALERT_SEND_RETRIES; attempt++) {
       result = await sendResendEmail(
-        resendInputOf(a, { from, replyTo: a.replyTo ?? defaultReplyTo, idempotencyKey: o.idempotencyKey ? o.idempotencyKey(a) : alertIdempotencyKey(a.requestId, a.listingKey) }),
+        resendInputOf(a, { from, replyTo, idempotencyKey: o.idempotencyKey ? o.idempotencyKey(a) : alertIdempotencyKey(a.requestId, a.listingKey) }),
         { apiKey, fetch: fetchImpl },
       );
       lastSentAt = Date.now();
@@ -403,6 +418,10 @@ export async function deliverAlerts(
       failed += 1;
       results.push({ agent: a.toName, listingTitle: a.listingTitle, ageDays: a.ageDays, requestId: a.requestId, listingKey: a.listingKey, ok: false, id: null });
     }
+  }
+  if (replyToMissing) {
+    // One line per run, counts only: no addresses, ids or secrets.
+    console.error(JSON.stringify({ automatchAlert: "reply-to-missing", skipped: replyToMissing, hint: "set AUTOMATCH_ALERT_REPLY_SECRET or turn AUTOMATCH_ALERT_REPLY_ENABLED off" }));
   }
   return { sent, failed, results };
 }
