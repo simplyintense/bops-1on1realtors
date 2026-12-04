@@ -84,8 +84,9 @@ test("the verdict: same name is the same area; listed nearby is a neighbour; any
   assert.deepEqual(taughtVerdict(taught, "St Ann's", "St. Ann's"), { tier: "same" });
   assert.deepEqual(taughtVerdict(taught, "MOKA", "Moka"), { tier: "same" }, "MOKA is Moka");
   assert.deepEqual(taughtVerdict(taught, "La Romain", "La Romaine"), { tier: "same" }, "the La Romain alias");
-  assert.equal(taughtVerdict(taught, "Maraval", "Woodbrook")?.tier, "apart", "different markets: not nearby, though 8 min apart");
-  assert.equal(taughtVerdict(taught, "St Ann's", "Glencoe")?.tier, "apart");
+  assert.deepEqual(taughtVerdict(taught, "Maraval", "Woodbrook"), { tier: "nearby", minutes: 8.3, km: 4.5 }, "a short drive is nearby even when the old market line runs between them");
+  assert.equal(taughtVerdict(taught, "St Ann's", "Glencoe")?.tier, "apart", "12.4 minutes across the line is still apart");
+  assert.equal(taughtVerdict(taught, "Maraval", "Cascade")?.tier, "apart", "11.3 minutes across the line is still apart");
   const wh = taughtVerdict(taught, "West Hills", "Glencoe");
   assert.deepEqual(wh, { tier: "nearby", minutes: 9, km: 7 }, "West Hills and Glencoe are taught as nearby, 9 min");
   assert.equal(taughtVerdict(taught, "Maraval", "Chaguanas")?.tier, "apart", "Chaguanas is taught too, and not a neighbour of Maraval");
@@ -102,13 +103,14 @@ test("matching: taught pairs decide over the market's neighbour lists; the taugh
     listing({ id: "wb", title: "Woodbrook flat", area: "Woodbrook" }),
     listing({ id: "sa", title: "St. Ann's flat", area: "St. Ann's" }),
     listing({ id: "gl", title: "Glencoe flat", area: "Glencoe" }),
+    listing({ id: "ca", title: "Cascade flat", area: "Cascade" }),
   ];
   const withoutTaught = await matchOurListings(RENT, listings, AREAS);
-  assert.deepEqual(withoutTaught.map((m) => m.title).sort(), ["Glencoe flat", "St. Ann's flat", "Woodbrook flat"], "the market's lists alone make all three neighbours");
+  assert.deepEqual(withoutTaught.map((m) => m.title).sort(), ["Glencoe flat", "St. Ann's flat", "Woodbrook flat"], "the market's lists alone make those three neighbours; Cascade is not on them");
   const withTaught = await matchOurListings(RENT, listings, AREAS, 5, withTaught0(taught));
-  // The data: Woodbrook and St. Ann's are other markets (not nearby); Glencoe is the same market, 12.9 min (nearby).
-  assert.deepEqual(withTaught.map((m) => m.title), ["Glencoe flat"], "Woodbrook and St. Ann's are out; Glencoe is taught nearby");
-  assert.equal(withTaught[0].reason, "Nearby (Glencoe, ~13 min drive), TT$9,000 for a TT$9,000 budget, 2 bed, our listing");
+  // Woodbrook (8.3 min) and St. Ann's (9.6 min) are a short drive across the old market line, so they are nearby; Glencoe is the same market, 12.9 min; Cascade is 11.3 min across the line, so apart.
+  assert.deepEqual(withTaught.map((m) => m.title).sort(), ["Glencoe flat", "St. Ann's flat", "Woodbrook flat"]);
+  assert.equal(withTaught.find((m) => m.title === "Glencoe flat")?.reason, "Nearby (Glencoe, ~13 min drive), TT$9,000 for a TT$9,000 budget, 2 bed, our listing");
 
   const hills: LiveRequest = { ...RENT, area: "West Hills", beds: null };
   const glencoe = await matchOurListings(hills, [listing({ id: "gl", title: "NEWBURY HILL EXTENSION", area: "Glencoe", price: 8500, beds: 3 })], AREAS, 5, withTaught0(taught));
@@ -152,7 +154,7 @@ test("automatch uses the same taught rules and shows the drive minutes; a USD as
 test("undo returns matching to today's behaviour: the same answer as with no taught data at all", async () => {
   const { root, taught } = storeWithTeaching();
   const listings = [listing({ id: "wb", title: "Woodbrook flat", area: "Woodbrook" })];
-  assert.equal((await matchOurListings(RENT, listings, AREAS, 5, withTaught0(taught))).length, 0);
+  assert.equal((await matchOurListings(RENT, listings, AREAS, 5, withTaught0(taught))).length, 1, "Woodbrook is a short drive from Maraval, so taught keeps it");
   const store = SearchStore.open(root);
   try {
     assert.deepEqual(store.undoAreaTeach("ai-maps"), { places: 84, aliases: 6, pairs: 964 });

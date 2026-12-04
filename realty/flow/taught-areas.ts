@@ -30,6 +30,13 @@ export function placeKey(name: string): string {
     .trim();
 }
 
+/**
+ * A taught pair that is a short drive is nearby even when the old market line runs between the two ("San Juan" in the Port of Spain
+ * market, "Valsayn" in the East-West Corridor: 9 minutes apart, next door to each other). The taught rule is "same market and at most
+ * 15 minutes"; across a market line only a drive of this many minutes or less counts.
+ */
+export const SHORT_DRIVE_MINUTES = 10;
+
 const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 type Index = { known: Set<string>; alias: Map<string, string>; pairs: Map<string, TaughtRelation> };
@@ -57,7 +64,7 @@ function taughtKey(ix: Index, name: string): string | null {
 
 /**
  * What the taught data says about two areas. Null when either area isn't taught (the other rules decide, as before). Same name
- * is the same area. Otherwise the taught pair: listed nearby is a neighbour, anything else (listed or not) is apart.
+ * is the same area. Otherwise the taught pair: listed nearby (or a drive of SHORT_DRIVE_MINUTES or less) is a neighbour, anything else is apart.
  */
 export function taughtVerdict(t: TaughtAreas | null | undefined, a: string | null | undefined, b: string | null | undefined): TaughtVerdict | null {
   if (!t || !a || !b) return null;
@@ -67,7 +74,8 @@ export function taughtVerdict(t: TaughtAreas | null | undefined, a: string | nul
   if (!ka || !kb) return null;
   if (ka === kb) return { tier: "same" };
   const r = ix.pairs.get(pairKey(ka, kb));
-  return r?.nearby ? { tier: "nearby", minutes: r.minutes, km: r.km } : { tier: "apart" };
+  if (r?.nearby || (r && r.minutes != null && r.minutes <= SHORT_DRIVE_MINUTES)) return { tier: "nearby", minutes: r.minutes, km: r.km };
+  return { tier: "apart" };
 }
 
 /** "Nearby (Woodbrook, ~3 min drive)": the reason a taught neighbour shows. Without minutes, just the name. */
