@@ -68,6 +68,11 @@ export const SIZE_UNKNOWN_PENALTY = 5;
  */
 export const SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL = 15;
 /**
+ * The lowest score the land and commercial penalty may take a pair to, when it started at or above it. null (the CRM contract): no floor,
+ * so the pair can drop a tier and, below FAIR, out of the list (the list shows FAIR and up). Set to FAIR to keep such a pair listed.
+ */
+export const SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL: number | null = null;
+/**
  * A KNOWN size clearly out of range (under 75% of the least asked, or far over the most: the "out" band). null: the pair is dropped,
  * exactly as before. A number: the pair is kept with that many points off and a note, instead of dropped. Staff-tunable.
  */
@@ -266,7 +271,7 @@ export function landOrCommercialPair(ask: Pick<AutomatchAsk, "type" | "beds" | "
  * (floored at FAIR). Pure.
  */
 export function sizeUnknownPenaltyOf(ask: Pick<AutomatchAsk, "type" | "beds" | "text" | "floor" | "lot">, listing: Listing): { points: number; floor: number | null } {
-  return landOrCommercialPair(ask, listing) ? { points: SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, floor: null } : { points: SIZE_UNKNOWN_PENALTY, floor: FAIR };
+  return landOrCommercialPair(ask, listing) ? { points: SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, floor: SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL } : { points: SIZE_UNKNOWN_PENALTY, floor: FAIR };
 }
 
 /**
