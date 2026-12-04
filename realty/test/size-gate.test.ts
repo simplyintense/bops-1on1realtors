@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askOf, bandOf, FAIR, reapplyPenalties, totalScore, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
+import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_IS_FROM_NOTE, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -138,6 +138,60 @@ test("the band's boundaries: the constants give 95%, 75%, the range cap (+25%) a
   assert.equal(sizeBand(31_250, FLOOR(10_000, 25_000)), "fits", "exactly 125% of a range's top is still a fit");
   assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000)), "over");
 });
+
+
+test("sizeIsFrom: a figure below the ask is fits, never flex or under; over still drops it", () => {
+  const asked = FLOOR(20_000);
+  assert.equal(sizeBand(14_999, asked, true), "fits", "well under 75% still fits when it is the smallest unit");
+  assert.equal(sizeBand(15_000, asked, true), "fits");
+  assert.equal(sizeBand(18_999, asked, true), "fits");
+  assert.equal(sizeBand(19_000, asked, true), "fits");
+  assert.equal(sizeBand(30_000, asked, true), "fits");
+  assert.equal(sizeBand(30_001, asked, true), "over", "the smallest unit past the cap is still over");
+  assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000), true), "over");
+  // Without the flag, the bands are unchanged.
+  assert.equal(sizeBand(14_999, asked), "under");
+  assert.equal(sizeBand(18_999, asked), "flex");
+});
+
+test("sizeIsFrom on a floor or lot ask: below the ask is a fit, never held or out-small; wording does not say from", () => {
+  const floorAsk = { floor: FLOOR(20_000) };
+  const smallFloor = WAREHOUSE({ squareFeet: "5,000 sq ft", sizeIsFrom: true, sizeBasis: "floor" });
+  const g = sizeGate(floorAsk, smallFloor);
+  assert.equal(g.verdict, "fits");
+  assert.equal(g.verdict === "fits" ? g.text : "", "5,000 sq ft floor area fits the 20,000 sq ft or more asked");
+  assert.equal((g.verdict === "fits" ? g.text : "").toLowerCase().includes("from"), false);
+  assert.equal(sizeGate(floorAsk, WAREHOUSE({ squareFeet: "5,000 sq ft", sizeBasis: "floor" })).verdict, "out");
+  const heldWithout = sizeGate(floorAsk, WAREHOUSE({ squareFeet: "16,000 sq ft", sizeBasis: "floor" }));
+  assert.equal(heldWithout.verdict, "held");
+  assert.equal(sizeGate(floorAsk, WAREHOUSE({ squareFeet: "16,000 sq ft", sizeIsFrom: true, sizeBasis: "floor" })).verdict, "fits");
+  const over = sizeGate(floorAsk, WAREHOUSE({ squareFeet: "40,000 sq ft", sizeIsFrom: true, sizeBasis: "floor" }));
+  assert.equal(over.verdict, "out");
+  assert.match(over.verdict === "out" ? over.text : "", /far bigger/);
+  assert.equal((over.verdict === "out" ? over.text : "").toLowerCase().includes("from"), false);
+
+  const lotAsk = { lot: FLOOR(10_000) };
+  const smallLot = LAND({ lotSqft: 5_000, sizeIsFrom: true });
+  const lot = sizeGate(lotAsk, smallLot);
+  assert.equal(lot.verdict, "fits");
+  assert.equal((lot.verdict === "fits" ? lot.text : "").toLowerCase().includes("from"), false);
+  assert.equal(sizeGate(lotAsk, LAND({ lotSqft: 5_000 })).verdict, "out");
+  assert.equal(sizeGate(lotAsk, LAND({ lotSqft: 7_500 })).verdict, "held", "exactly 75% of the lot is held without the flag");
+  assert.equal(sizeGate(lotAsk, LAND({ lotSqft: 7_500, sizeIsFrom: true })).verdict, "fits");
+});
+
+test("sizeIsFrom does not change an unknown or unclear size", () => {
+  const ask = { floor: FLOOR(20_000) };
+  const unknown = sizeGate(ask, WAREHOUSE({ squareFeet: undefined, lotSqft: 40_000, sizeIsFrom: true }));
+  assert.equal(unknown.verdict, "unknown");
+  const landMarked = sizeGate(ask, WAREHOUSE({ squareFeet: "11,000 sq ft", sizeBasis: "land", sizeIsFrom: true }));
+  assert.equal(landMarked.verdict, "unknown");
+  const unclear = sizeGate(ask, WAREHOUSE({ squareFeet: "5,000-8,000 sq ft", sizeIsFrom: true }));
+  assert.equal(unclear.verdict, "unknown");
+  assert.equal(SIZE_IS_FROM_NOTE, "size is the smallest unit");
+  assert.equal(SIZE_IS_FROM_NOTE.toLowerCase().includes("from"), false);
+});
+
 
 test("a warehouse with only a lot figure (no floor area) is unknown: scored lower, not held", () => {
   const ask = { floor: FLOOR(20_000) };
@@ -781,6 +835,23 @@ test("searchSizeFilterVerdict: floor and lot are judged; any out wins, then unco
   assert.equal(searchSizeFilterVerdict({ floorSqftMin: null, lotSqftMin: 217800 }, { minSquareFeet: 2000, minLotSize: 2, lotSizeUnit: "acres" }), "unconfirmed");
   assert.equal(searchSizeFilterVerdict({ floorSqftMin: 2000, lotSqftMin: 217800 }, { minSquareFeet: 2000, minLotSize: 2, lotSizeUnit: "acres" }), "fits");
 });
+
+
+test("sizeFilterVerdict and searchSizeFilterVerdict: a from-listing is not excluded by a typed minimum, still excluded by a max below it", () => {
+  assert.equal(sizeFilterVerdict({ min: 900, max: null }, { min: 2000 }, true), "fits");
+  assert.equal(sizeFilterVerdict({ min: 900, max: null }, { min: 2000 }), "out");
+  assert.equal(sizeFilterVerdict({ min: 12000, max: null }, { max: 6000 }, true), "out", "a typed maximum below the smallest figure still excludes");
+  assert.equal(sizeFilterVerdict({ min: 900, max: null }, { min: 1000, max: 6000 }, true), "fits", "under the min, inside the max");
+  assert.equal(sizeFilterVerdict(null, { min: 2000 }, true), "unconfirmed", "unknown stays unconfirmed");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 900, sizeIsFrom: true }, { minSquareFeet: 2000 }), "fits");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 900 }, { minSquareFeet: 2000 }), "out");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 12000, sizeIsFrom: true }, { maxSquareFeet: 6000 }), "out");
+  assert.equal(searchSizeFilterVerdict({ lotSqftMin: 43560, sizeIsFrom: true }, { minLotSize: 2, lotSizeUnit: "acres" }), "fits");
+  assert.equal(searchSizeFilterVerdict({ lotSqftMin: 43560, sizeIsFrom: true }, { maxLotSize: 0.5, lotSizeUnit: "acres" }), "out");
+  // A from-listing with no floor stated is still unconfirmed against a floor minimum.
+  assert.equal(searchSizeFilterVerdict({ sizeIsFrom: true }, { minSquareFeet: 2000 }), "unconfirmed");
+});
+
 
 test("confirmedSizeFirst: a stable partition, confirmed rows first, unchanged when none are unconfirmed", () => {
   const rows = [

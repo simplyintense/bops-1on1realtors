@@ -9,7 +9,7 @@ import { NotALeadButton } from "./not-a-lead-button";
 import { leadLabel } from "./copy";
 import { ScoreBadge } from "../automatch/score-badge";
 import { SizeFlexControl } from "../automatch/flex-button";
-import { holdLabel } from "@/realty/flow/size-gate.ts";
+import { holdLabel, SIZE_IS_FROM_NOTE } from "@/realty/flow/size-gate.ts";
 
 /**
  * Automatch lead cards (realty/flow/automatch-leads.ts): one per strong match (75 and above) that this person may see. Shared by
@@ -117,6 +117,7 @@ function LeadListing({ c, first }: { c: LeadCardView; first: boolean }) {
       <div className="flex flex-wrap items-center gap-2">
         <ScoreBadge score={c.score} />
         {c.stale ? <span className="rt-chip" aria-label="No outcome two hours after the match">Stale</span> : null}
+        {c.listing.sizeIsFrom ? <span className="rt-chip">{SIZE_IS_FROM_NOTE}</span> : null}
         {c.hold ? <span className="rt-chip">{holdLabel(c.hold)}</span> : null}
         <span className="rt-muted text-xs">Matched {dateAst(c.matchedAt)}</span>
       </div>

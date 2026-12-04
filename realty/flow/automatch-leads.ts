@@ -90,6 +90,8 @@ export type LeadInput = {
     address?: string | null;
     /** Raw furnishing from the CRM, or null. */
     furnishing?: string | null;
+    /** Staff-only: the listing's stored size is the smallest unit or lot. Never shown in an agent email. */
+    sizeIsFrom?: true;
   };
 };
 
@@ -118,7 +120,7 @@ export type LeadCardView = {
   /** The ask in plain words, e.g. "Looking to buy a 3-bed townhouse in Maraval, around TT$4.3m". */
   ask: string;
   sender: { name: string | null; firm: string | null; phone: string };
-  listing: { title: string; url: string | null; price: string | null; agent: string };
+  listing: { title: string; url: string | null; price: string | null; agent: string; sizeIsFrom?: true };
   /** Desk furnishing labels, when the ask or listing has a known or flexible state. */
   askFurnishing?: string | null;
   listingFurnishing?: string | null;
@@ -417,7 +419,7 @@ export function leadsView(
       agentId: r.listing.agentId,
       ask: askLine(r.ask),
       sender: { name: r.ask.senderName, firm: r.ask.firm, phone: r.ask.senderPhone },
-      listing: { title: shortListingTitle(r.listing), url: r.listing.url, price: listingPriceText(r.listing, r.ask.listingType), agent: r.listing.agentId == null ? "Office" : (r.listing.agentName ?? "Agent") },
+      listing: { title: shortListingTitle(r.listing), url: r.listing.url, price: listingPriceText(r.listing, r.ask.listingType), agent: r.listing.agentId == null ? "Office" : (r.listing.agentName ?? "Agent"), ...(r.listing.sizeIsFrom ? { sizeIsFrom: true as const } : {}) },
       askFurnishing: furnishLine(r.ask.furnishing ?? r.ask.originalText),
       listingFurnishing: furnishLine(r.listing.furnishing),
       reason: r.reason,
