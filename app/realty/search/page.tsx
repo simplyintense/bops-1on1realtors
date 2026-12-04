@@ -330,7 +330,10 @@ function ResultRows({ r, tab, owner, teacher, photos, columns, places }: { r: Se
         </td>
         <td className="px-2 py-2">{r.listingType ?? ""}</td>
         <td className="px-2 py-2">{r.beds ?? ""}</td>
-        <td className="px-2 py-2 whitespace-nowrap">{size}</td>
+        <td className="px-2 py-2 whitespace-nowrap">
+          {size}
+          {r.sizeUnconfirmed ? <span className="rt-chip ml-1">Size unconfirmed</span> : null}
+        </td>
         <td className="px-2 py-2 whitespace-nowrap">{money(r)}</td>
         <td className="px-2 py-2">
           {post ? (

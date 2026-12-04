@@ -164,6 +164,14 @@ test("agentRow keeps exactly the allow-list, plus source and deskUrl", async () 
   assert.equal(out.firm, "Test Realty");
 });
 
+test("agentRow carries size_unconfirmed: true only when a size filter flagged the row", () => {
+  assert.equal("size_unconfirmed" in agentRow(storeRow(), DESK), false, "absent when the row is not flagged");
+  assert.equal("size_unconfirmed" in agentRow({ ...storeRow(), sizeUnconfirmed: undefined }, DESK), false);
+  const flagged = agentRow({ ...storeRow(), sizeUnconfirmed: true }, DESK) as unknown as Record<string, unknown>;
+  assert.equal(flagged.size_unconfirmed, true);
+  assert.deepEqual(sortedKeys(flagged as ReturnType<typeof agentRow>), [...AGENT_ROW_KEYS, "source", "deskUrl", "size_unconfirmed"].sort());
+});
+
 test("agentRow carries the sender, the dates and the times seen", async () => {
   const out = agentRow(storeRow(), DESK);
   assert.equal(out.senderName, "Test Agent");

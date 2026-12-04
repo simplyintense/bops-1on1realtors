@@ -8,7 +8,8 @@ import { FAIR, STRONG } from "../flow/automatch.ts";
 import { clientFlexConfirm } from "../flow/size-gate.ts";
 import { Crm, crmEnv, type CrmClientDemand } from "../crm.ts";
 import type { AgentReply } from "../node/agent-search.ts";
-import { automatchVendor, confirmedSizeFirst, VENDOR_CLIENT_MAX_AGE_DAYS, VENDOR_REQUEST_MAX_AGE_DAYS } from "../node/automatch-vendor.ts";
+import { automatchVendor, VENDOR_CLIENT_MAX_AGE_DAYS, VENDOR_REQUEST_MAX_AGE_DAYS } from "../node/automatch-vendor.ts";
+import { confirmedSizeFirst } from "../flow/size-gate.ts";
 import type { SearchRow } from "../node/search-store.ts";
 import { GATE_OPEN_PATHS } from "../../lib/gate.ts";
 

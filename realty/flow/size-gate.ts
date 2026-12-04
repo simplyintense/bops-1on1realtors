@@ -363,3 +363,70 @@ export function holdLabel(hold: SizeHold): string {
   return hold.kind === "flex" ? "Held: confirm size flexibility" : "Held: confirm the kind of space";
 }
 
+
+/* ---------------- a stored size against a search's size bounds ---------------- */
+
+/**
+ * How a stored size sits against a size bound, for a desk search (search-store.ts) and the CRM's search_properties. "fits" is inside
+ * the bounds, "out" is a KNOWN size outside them (dropped), and "unconfirmed" is a size that can't be compared (missing, not above
+ * zero, or a range): kept and flagged, never treated as in range or out.
+ */
+export type SizeFilterVerdict = "fits" | "unconfirmed" | "out";
+
+/**
+ * A stored size as one comparable figure: the min, else the max, when it is above zero and is not a range (both ends set and
+ * different). Null when it is missing, not above zero, or a range. Pure.
+ */
+export function knownSizeFigure(s: Size | null | undefined): number | null {
+  if (!s) return null;
+  if (s.min != null && s.max != null && s.min !== s.max) return null;
+  const figure = s.min ?? s.max ?? null;
+  return figure != null && figure > 0 ? figure : null;
+}
+
+/**
+ * A stored size against the asked bounds (sq ft): no bound asked is "fits"; a size with no known figure is "unconfirmed"; a known
+ * figure below the min or above the max is "out"; otherwise "fits". Pure.
+ */
+export function sizeFilterVerdict(have: Size | null | undefined, asked: { min?: number | null; max?: number | null }): SizeFilterVerdict {
+  const lo = asked.min ?? null;
+  const hi = asked.max ?? null;
+  if (lo == null && hi == null) return "fits";
+  const figure = knownSizeFigure(have);
+  if (figure == null) return "unconfirmed";
+  if ((lo != null && figure < lo) || (hi != null && figure > hi)) return "out";
+  return "fits";
+}
+
+/**
+ * A desk row's floor and lot against a search's size filters. The floor bound is judged on the row's floor area; the lot bound (in
+ * acres or sq ft, converted to sq ft as the store does) on its lot. Either dimension "out" makes the row "out"; else either
+ * "unconfirmed" makes it "unconfirmed"; else "fits". With no size filter set, "fits". Pure.
+ */
+export function searchSizeFilterVerdict(
+  row: { floorSqftMin?: number | null; floorSqftMax?: number | null; lotSqftMin?: number | null; lotSqftMax?: number | null },
+  filters: { minSquareFeet?: number | null; maxSquareFeet?: number | null; minLotSize?: number | null; maxLotSize?: number | null; lotSizeUnit?: "acres" | "sq_ft" | null },
+): SizeFilterVerdict {
+  const verdicts: SizeFilterVerdict[] = [];
+  if (filters.minSquareFeet != null || filters.maxSquareFeet != null) {
+    verdicts.push(sizeFilterVerdict({ min: row.floorSqftMin ?? null, max: row.floorSqftMax ?? null }, { min: filters.minSquareFeet, max: filters.maxSquareFeet }));
+  }
+  if (filters.minLotSize != null || filters.maxLotSize != null) {
+    const factor = filters.lotSizeUnit === "acres" ? SQFT_PER_ACRE : 1;
+    const bound = (n: number | null | undefined) => (n == null ? null : Math.round(n * factor));
+    verdicts.push(
+      sizeFilterVerdict({ min: row.lotSqftMin ?? null, max: row.lotSqftMax ?? null }, { min: bound(filters.minLotSize), max: bound(filters.maxLotSize) }),
+    );
+  }
+  if (verdicts.includes("out")) return "out";
+  if (verdicts.includes("unconfirmed")) return "unconfirmed";
+  return "fits";
+}
+
+/**
+ * The results with the confirmed-size matches first, then the size-unconfirmed ones; each group keeps its order (a stable partition).
+ * The lists are already ordered by score (or recency), so the result is best-first within each group. Pure.
+ */
+export function confirmedSizeFirst<T>(rows: readonly T[], unconfirmed: (row: T) => boolean): T[] {
+  return [...rows.filter((r) => !unconfirmed(r)), ...rows.filter((r) => unconfirmed(r))];
+}

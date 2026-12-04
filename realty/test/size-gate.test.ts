@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askOf, bandOf, FAIR, reapplyPenalties, totalScore, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, emailable, type FlexConfirm, holdLabel, landOrCommercialPair, listingFloorSqft, sizeBand, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
+import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -737,3 +737,58 @@ test("a kind-of-space hold is unchanged, and a pair whose use is held gets no si
   assert.equal(emailable([got]).length, 0, "a use hold is never emailed");
 });
 
+/* ---------------- a stored size against a search's bounds ---------------- */
+
+test("knownSizeFigure: the min, else the max; null for missing, not above zero, or a range", () => {
+  assert.equal(knownSizeFigure({ min: 2000, max: null }), 2000, "a single figure");
+  assert.equal(knownSizeFigure({ min: null, max: 5000 }), 5000, "a max alone (up to 5,000) reads as its figure");
+  assert.equal(knownSizeFigure({ min: 2000, max: 2000 }), 2000, "min equal to max is one figure");
+  assert.equal(knownSizeFigure({ min: 2000, max: 8000 }), null, "a range is not one figure");
+  assert.equal(knownSizeFigure({ min: null, max: null }), null, "nothing stated");
+  assert.equal(knownSizeFigure({ min: 0, max: null }), null, "not above zero");
+  assert.equal(knownSizeFigure(null), null);
+  assert.equal(knownSizeFigure(undefined), null);
+});
+
+test("sizeFilterVerdict: no bound is fits; unknown is unconfirmed; a known figure outside the bound is out", () => {
+  assert.equal(sizeFilterVerdict({ min: 900, max: null }, {}), "fits", "no bound asked");
+  assert.equal(sizeFilterVerdict(null, { min: 2000 }), "unconfirmed");
+  assert.equal(sizeFilterVerdict({ min: 2000, max: 8000 }, { min: 2000 }), "unconfirmed", "a range is never in range or out");
+  assert.equal(sizeFilterVerdict({ min: 2000, max: 8000 }, { max: 1500 }), "unconfirmed");
+  assert.equal(sizeFilterVerdict({ min: 2000, max: null }, { min: 2000 }), "fits", "at the bound is in");
+  assert.equal(sizeFilterVerdict({ min: 1999, max: null }, { min: 2000 }), "out");
+  assert.equal(sizeFilterVerdict({ min: 900, max: null }, { min: 1000, max: 6000 }), "out");
+  assert.equal(sizeFilterVerdict({ min: null, max: 1500 }, { max: 1500 }), "fits", "a max-only figure at the max is in");
+  assert.equal(sizeFilterVerdict({ min: 12000, max: null }, { max: 6000 }), "out");
+  // 10-style bounds: a bound of 10 is a bound of 10, not a unit or a count.
+  assert.equal(sizeFilterVerdict({ min: 9, max: null }, { min: 10 }), "out");
+  assert.equal(sizeFilterVerdict({ min: 10, max: null }, { min: 10 }), "fits");
+});
+
+test("searchSizeFilterVerdict: floor and lot are judged; any out wins, then unconfirmed, else fits", () => {
+  const none = {};
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 900 }, none), "fits", "no size filter set");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 2000 }, { minSquareFeet: 2000 }), "fits");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 900 }, { minSquareFeet: 2000 }), "out");
+  assert.equal(searchSizeFilterVerdict({}, { minSquareFeet: 2000 }), "unconfirmed", "no floor stated");
+  // Lot in acres: 2 acres is 87,120 sq ft; a sq ft lot is taken as it is.
+  assert.equal(searchSizeFilterVerdict({ lotSqftMin: 87120 }, { minLotSize: 2, lotSizeUnit: "acres" }), "fits");
+  assert.equal(searchSizeFilterVerdict({ lotSqftMin: 43560 }, { minLotSize: 2, lotSizeUnit: "acres" }), "out");
+  assert.equal(searchSizeFilterVerdict({ lotSqftMin: 90000 }, { minLotSize: 90000, lotSizeUnit: "sq_ft" }), "fits");
+  assert.equal(searchSizeFilterVerdict({ lotSqftMin: 43560 }, { maxLotSize: 1, lotSizeUnit: "acres" }), "fits");
+  // Both dimensions: an out lot beats an unconfirmed floor; an unconfirmed floor beats a fitting lot.
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: null, lotSqftMin: 43560 }, { minSquareFeet: 2000, minLotSize: 2, lotSizeUnit: "acres" }), "out");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: null, lotSqftMin: 217800 }, { minSquareFeet: 2000, minLotSize: 2, lotSizeUnit: "acres" }), "unconfirmed");
+  assert.equal(searchSizeFilterVerdict({ floorSqftMin: 2000, lotSqftMin: 217800 }, { minSquareFeet: 2000, minLotSize: 2, lotSizeUnit: "acres" }), "fits");
+});
+
+test("confirmedSizeFirst: a stable partition, confirmed rows first, unchanged when none are unconfirmed", () => {
+  const rows = [
+    { id: "a", u: true },
+    { id: "b", u: false },
+    { id: "c", u: true },
+    { id: "d", u: false },
+  ];
+  assert.deepEqual(confirmedSizeFirst(rows, (r) => r.u).map((r) => r.id), ["b", "d", "a", "c"]);
+  assert.deepEqual(confirmedSizeFirst([{ id: "x", u: false }], (r) => r.u).map((r) => r.id), ["x"]);
+});

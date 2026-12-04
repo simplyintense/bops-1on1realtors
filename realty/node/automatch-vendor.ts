@@ -2,7 +2,7 @@ import type { AreaKnowledgeIndex } from "../flow/area-knowledge.ts";
 import type { AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, FAIR, foldSameSenderPairs, requestOf, type AutomatchAsk, type AutomatchPair } from "../flow/automatch.ts";
 import { fitsOurListing, type LiveRequest } from "../flow/live-match.ts";
-import { applySizeGate, clientFlexConfirm, clientSizeAsk } from "../flow/size-gate.ts";
+import { applySizeGate, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst } from "../flow/size-gate.ts";
 import { propertyKindFromCrm } from "../flow/taxonomy.ts";
 import type { Listing } from "../flow/source.ts";
 import type { CrmClientDemand } from "../crm.ts";
@@ -309,14 +309,6 @@ async function matchClients(clients: CrmClientDemand[], listing: Listing, ctx: S
     if (lead && !best.has(lead.client.id) && pair.score >= FAIR) best.set(lead.client.id, { pair, lead });
   }
   return { candidates: leads.length, ranked: [...best.values()] };
-}
-
-/**
- * The results with the confirmed-size matches first, then the size-unconfirmed ones; each group keeps its order (a stable partition).
- * The lists are already ordered by score, so the result is best-first within each group. Pure.
- */
-export function confirmedSizeFirst<T>(rows: readonly T[], unconfirmed: (row: T) => boolean): T[] {
-  return [...rows.filter((r) => !unconfirmed(r)), ...rows.filter((r) => unconfirmed(r))];
 }
 
 function clientMatchOf({ pair, lead }: { pair: AutomatchPair; lead: Lead }) {
