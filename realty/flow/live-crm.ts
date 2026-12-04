@@ -371,6 +371,8 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
   const propertyKind = propertyKindFromCrm(str(r.listing_type), str(r.property_type)) ?? undefined;
   // The CRM's deal (buy or rent) decides sale or rent when it is set; else the listing_type as it always was.
   let listingType = listingTypeOfDeal(str(r.deal)) ?? listingTypeFromCrm(str(r.listing_type));
+  // Neither the deal nor the listing_type says: the title may ("House for Rent"), when it says one of them.
+  listingType ??= listingTypeFromTitle(str(r.title));
   if (!listingType) {
     // No usable rent/sale type: keep land and commercial (as sale), skip anything else rather than guess.
     if (propertyKind === "land" || propertyKind === "commercial") listingType = "sale";
@@ -418,6 +420,14 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
 
 export function listingTypeFromCrm(v: string | null): ListingType | null {
   return listingTypeOfWord(v);
+}
+
+/** A title that says "for rent", "to let" or "for lease" (and not "for sale") is a rent; "for sale" (and not those) a sale; else null. */
+export function listingTypeFromTitle(title: string | null | undefined): ListingType | null {
+  const t = title ?? "";
+  const rent = /\b(?:for|to)\s+(?:rent|let|lease)\b/i.test(t);
+  const sale = /\bfor\s+sale\b/i.test(t);
+  return rent === sale ? null : rent ? "rent" : "sale";
 }
 
 /** The CRM's deal as a listing type: buy is sale, rent is rent; anything else (or null) is null, so listing_type decides. */

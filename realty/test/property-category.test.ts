@@ -5,15 +5,16 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { findInterest } from "../extract.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { categoryOfRequest, fitsOurListing, type LiveRequest } from "../flow/live-match.ts";
-import { askTypeOf, listingTypeOfWord, propertyCategoryOf } from "../flow/property-category.ts";
+import { categoryOfRequest, fitsOurListing, liveBuyerArgs, type LiveRequest } from "../flow/live-match.ts";
+import { askTypeOf, listingTypeOfWord, marketTypeOf, propertyCategoryOf } from "../flow/property-category.ts";
 import type { Listing } from "../flow/source.ts";
-import { listingTypeFromCrm } from "../flow/live-crm.ts";
+import { listingTypeFromCrm, listingTypeFromTitle } from "../flow/live-crm.ts";
 import { propertyKindFromCrm } from "../flow/taxonomy.ts";
 import type { CrmSeam } from "../flow/crm-seam.ts";
 import { automatchClient, type AutomatchClientOpts } from "../node/automatch-client.ts";
 import { automatchVendor } from "../node/automatch-vendor.ts";
-import type { CrmClientDemand } from "../crm.ts";
+import { demandOf as crmDemandOf, type CrmClientDemand } from "../crm.ts";
+import { currencyOrDefault, normalizeCurrency, parseMoneyAmount } from "../flow/money-amount.ts";
 
 /**
  * Typed property types and sale/rent words read the way the CRM reads them (supabase/functions/_shared/propertyCategory.ts): land
@@ -183,4 +184,102 @@ test("automatch-vendor: the result still shows the client's first typed type, an
   assert.equal((r.body.client_matches as { property_type: string }[])[0].property_type, "commercial unit or building");
   const sale = await vendor({ ...OFFER, listing_type: "For Sale", price: 900000, property_type: "Land" }, [CLIENT({ id: "plot", listingType: "for sale", budgetMin: 800000, budgetMax: 1_000_000, propertyTypes: ["Land/Lot"] })]);
   assert.deepEqual(clientIds(sale), ["plot"]);
+});
+
+test("marketTypeOf and the type sent to the market: typed text becomes the market's property_type", () => {
+  assert.equal(marketTypeOf("Commercial unit or building"), "commercial");
+  assert.equal(marketTypeOf("Land/Lot"), "land");
+  assert.equal(marketTypeOf("Condominium"), "apartment");
+  assert.equal(marketTypeOf("Townhouse"), "townhouse");
+  assert.equal(marketTypeOf("House"), "house");
+  assert.equal(marketTypeOf("House/Townhouse"), null, "two kinds: not narrowed");
+  assert.equal(marketTypeOf("investment / development-ready"), null);
+  assert.equal(marketTypeOf(null), null);
+  const args = (t: string) => (liveBuyerArgs({ ...ASK(t), intent: "rent" }, "ref", "2026-12-04T12:00:00.000Z").buyer as Record<string, unknown>).property_type;
+  assert.equal(args("Office Building"), "commercial");
+  assert.equal(args("condo"), "apartment");
+  assert.equal(args("Land/Lot"), "land");
+  assert.equal(args("villa"), "villa", "a word the market list doesn't know goes as typed, as before");
+});
+
+test("listingTypeFromTitle: 'House for Rent' is a rent, 'for sale' a sale, both or neither is null", () => {
+  assert.equal(listingTypeFromTitle("Rosalino Street, Woodbrook - House for Rent"), "rent");
+  assert.equal(listingTypeFromTitle("Shop to let, Chaguanas"), "rent");
+  assert.equal(listingTypeFromTitle("Warehouse for lease"), "rent");
+  assert.equal(listingTypeFromTitle("3 bed house for sale"), "sale");
+  assert.equal(listingTypeFromTitle("House for sale or for rent"), null);
+  assert.equal(listingTypeFromTitle("FAIRWAY GREENS, TRINCITY - IN THE NEIGHBOURHOOD OF EAST GATES"), null);
+  assert.equal(listingTypeFromTitle(null), null);
+});
+
+// The cases below mirror the CRM's scripts/exact-text-normalisers.test.ts (realtyf1on1inalsite PR #73, head 3aa1fb0).
+
+test("propertyCategoryOf gives the right category for every property type text saved on a CRM client in prod (4 Dec 2026)", () => {
+  const prod: Record<string, string> = {
+    House: "residential", Apartment: "residential", apartment: "residential", Land: "land", "Office Building": "commercial",
+    "Condominium in Tobago for Sale in Buccoo Homes": "residential", Condo: "residential", "House/Townhouse": "residential",
+    Townhouse: "residential", Warehouse: "commercial", "Condominium in Tobago": "residential",
+    "Commercial for Showroom (700sf) plus Office (300sf)": "commercial", "Commercial Sale": "commercial",
+    "Commercial unit or building": "commercial", Commercial: "commercial",
+  };
+  for (const [text, category] of Object.entries(prod)) assert.equal(propertyCategoryOf(text), category, text);
+});
+
+test("propertyCategoryOf: the words the CRM added (plot, farm, venue, hall, factory, bonded, a bare building)", () => {
+  for (const t of ["Plot", "Farm", "Farmland", "Agricultural", "Agriculture land"]) assert.equal(propertyCategoryOf(t), "land", t);
+  for (const t of ["Event venue", "Hall", "Mall space", "Plaza unit", "Factory", "Restaurant", "Bonded warehouse", "Distribution centre", "Building"]) assert.equal(propertyCategoryOf(t), "commercial", t);
+  for (const t of ["Apartment building", "Condominium building", "Townhouse", "Studio", "Villa", "Penthouse"]) assert.equal(propertyCategoryOf(t), "residential", t);
+  assert.equal(propertyCategoryOf("Commercial land"), "land");
+});
+
+test("listingTypeOfWord reads the CRM's sale and rent words", () => {
+  for (const t of ["sale", "for sale", "For-Sale", "FOR_SALE", "buy", "buying", "purchase", "sell"]) assert.equal(listingTypeOfWord(t), "sale", t);
+  for (const t of ["rent", "for rent", "to rent", "to-rent", "rental", "rentals", "lease", "for lease", "to let", "let", "Leasing"]) assert.equal(listingTypeOfWord(t), "rent", t);
+  for (const t of ["", "both", "sale or rent", "negotiable", "shortlet", null, undefined, 4]) assert.equal(listingTypeOfWord(t), null, String(t));
+});
+
+test("parseMoneyAmount and currency: the CRM's readers (a suffix is read, a magnitude is never guessed)", () => {
+  const cases: Array<[unknown, number]> = [
+    ["1500000", 1500000], ["1,500,000", 1500000], ["TT$1,500,000", 1500000], ["TTD 15000", 15000], ["15k", 15000], ["$15 k", 15000],
+    ["1.5m", 1500000], ["1.5M", 1500000], ["US$2 million", 2000000], ["2 mil", 2000000], ["800k", 800000], ["12,500.50", 12500.5], [2500000, 2500000], [0, 0], ["4", 4],
+  ];
+  for (const [text, amount] of cases) assert.equal(parseMoneyAmount(text), amount, String(text));
+  for (const t of ["15,000 - 25,000", "about two million", "1,5", "12,34,567", "-5", "", "abc", "15x", null, undefined, {}, -1, NaN]) assert.equal(parseMoneyAmount(t), null, String(t));
+  assert.equal(normalizeCurrency("usd"), "USD");
+  assert.equal(normalizeCurrency("US$"), "USD");
+  assert.equal(normalizeCurrency("US Dollars"), "USD");
+  assert.equal(normalizeCurrency("TT$"), "TTD");
+  assert.equal(normalizeCurrency("euro"), null);
+  assert.equal(currencyOrDefault(""), "TTD");
+  assert.equal(currencyOrDefault(" usd "), "USD");
+});
+
+test("automatch-client: a brief with text budgets, US$ and no-figure bedrooms is read, as the CRM reads a saved client", async () => {
+  const body = { ...BRIEF, budget_min: "TT$15k", budget_max: "25,000", currency: "US$", bedrooms_min: -1, bedrooms_max: -2 };
+  const r = await automatchClient({ authorization: AUTH, body: JSON.stringify(body) }, ENV, clientOpts([OFFICE, FLAT]));
+  assert.equal(r.status, 200);
+  assert.equal((r.body.brief as { currency?: string } | undefined)?.currency ?? "USD", "USD");
+  const zero = await automatchClient({ authorization: AUTH, body: JSON.stringify({ ...BRIEF, property_type: "Office Building", budget_max: 0, bedrooms_min: 0 }) }, ENV, clientOpts([OFFICE, FLAT]));
+  assert.equal(zero.status, 200);
+  assert.deepEqual(idsOf(zero), ["1"], "a budget_max of 0 is no ceiling, not 'nothing costs this little'");
+  const bad = await automatchClient({ authorization: AUTH, body: JSON.stringify({ ...BRIEF, budget_min: "lots" }) }, ENV, clientOpts([OFFICE]));
+  assert.equal(bad.status, 400);
+  const inverted = await automatchClient({ authorization: AUTH, body: JSON.stringify({ ...BRIEF, budget_min: "2m", budget_max: "1.5m" }) }, ENV, clientOpts([OFFICE]));
+  assert.equal(inverted.status, 400);
+});
+
+test("automatch-vendor: an offer priced '20k' with currency 'US$' is read; 'euro' is still refused", async () => {
+  const ok = await vendor({ ...OFFER, property_type: "Commercial", price: "TT$20k", currency: "ttd" }, [CLIENT()]);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(clientIds(ok), ["client-1"]);
+  const usd = await vendor({ ...OFFER, property_type: "Commercial", currency: "US$" }, [CLIENT()]);
+  assert.equal(usd.status, 200);
+  assert.equal((await vendor({ ...OFFER, currency: "euro" }, [CLIENT()])).status, 400);
+});
+
+test("CRM client demand: a budget or bedroom figure of 0 or less is no figure (prod: budget_max 0, bedrooms_min 0, -1 and -2)", () => {
+  const d = crmDemandOf({ id: "c1", budget_min: "0", budget_max: 0, bedrooms_min: -1, bedrooms_max: -2 });
+  assert.deepEqual([d.budgetMin, d.budgetMax, d.bedroomsMin, d.bedroomsMax], [null, null, null, null]);
+  const real = crmDemandOf({ id: "c2", budget_min: "15000", budget_max: 25000, bedrooms_min: "3", bedrooms_max: 4 });
+  assert.deepEqual([real.budgetMin, real.budgetMax, real.bedroomsMin, real.bedroomsMax], [15000, 25000, 3, 4]);
 });

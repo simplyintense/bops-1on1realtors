@@ -10,7 +10,7 @@ import { parseMatch, type MatchItem } from "./recommendations.ts";
 import { followUpsOf, isHidden, listingKey, unavailableListingKeys, type FollowUp, type StatusRow } from "./match-status.ts";
 import type { Listing } from "./source.ts";
 import { jsonHits, readOnlyCall, timedOut } from "./requests.ts";
-import { propertyCategoryOf } from "./property-category.ts";
+import { marketTypeOf, propertyCategoryOf } from "./property-category.ts";
 
 /**
  * Real-time matching for a buyer request that arrives from the agents' WhatsApp group (Periskope intake,
@@ -404,7 +404,7 @@ export function liveBuyerArgs(r: LiveRequest, ref: string, postedAt: string): Re
   if (r.priceMax !== null) buyer.price_max = r.priceMax;
   if (r.currency) buyer.currency = r.currency;
   if (r.beds !== null) buyer.beds_min = r.beds;
-  if (r.propertyType) buyer.property_type = MARKET_TYPES[r.propertyType] ?? r.propertyType;
+  if (r.propertyType) buyer.property_type = MARKET_TYPES[r.propertyType] ?? marketTypeOf(r.propertyType) ?? r.propertyType;
   return { buyer, limit: LIVE_LIMIT };
 }
 

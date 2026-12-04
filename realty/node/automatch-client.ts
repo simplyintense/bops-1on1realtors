@@ -6,6 +6,7 @@ import { areaKey, CachedAreaResolver, type AreaResolver, type ToolCaller } from 
 import { automatchPairs, FAIR, widenSuggestions, type AutomatchAsk, type AutomatchPair, type ScoreParts } from "../flow/automatch.ts";
 import type { CrmListingsState, CrmSeam } from "../flow/crm-seam.ts";
 import { bedsFit, fitsOurListing, liveBuyerArgs, OUR_AGENCY, ourAreaContext, ourAreaRelation, type LiveRequest } from "../flow/live-match.ts";
+import { currencyOrDefault, parseMoneyAmount } from "../flow/money-amount.ts";
 import { listingTypeWord } from "../flow/listing-title.ts";
 import { MarketClient, marketConfigFromEnv, priceOf } from "../flow/market-search.ts";
 import { readsAsBuyerAsk } from "../flow/periskope.ts";
@@ -594,6 +595,21 @@ export function numberOf(v: unknown): number | null | undefined {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
 }
 
+/** A money figure: a number, or text the CRM reads as one ("1,500,000", "TT$2m", "800k"). Null when absent, blank or 0 ("no figure"); undefined when it is text that is not one amount. */
+export function moneyOf(v: unknown): number | null | undefined {
+  if (v === undefined || v === null) return null;
+  if (typeof v === "string" && !v.trim()) return null;
+  const n = parseMoneyAmount(v);
+  if (n === null) return undefined;
+  return n > 0 ? n : null;
+}
+
+/** A bedroom or bathroom floor: a number of 1 or more, else null. 0 and negatives are how the CRM saves "no figure". undefined when it is not a number. */
+export function floorOf(v: unknown): number | null | undefined {
+  const n = numberOf(typeof v === "number" && v < 0 ? 0 : v);
+  return n === undefined ? undefined : n !== null && n > 0 ? n : null;
+}
+
 /**
  * Trinidad & Tobago region names a 1on1 CRM location can end with ("Chaguanas, Central"). Read as region names only: a place
  * name before the comma is what matches, so the region is dropped.
@@ -632,11 +648,11 @@ function briefOf(b: Record<string, unknown>): Brief | { error: string } {
   if (b.property_type != null && typeof b.property_type !== "string") return { error: "property_type must be a string." };
   const propertyType = typeof b.property_type === "string" && b.property_type.trim() ? b.property_type.trim() : null;
 
-  const budgetMin = numberOf(b.budget_min);
-  const budgetMax = numberOf(b.budget_max);
-  const beds = numberOf(b.bedrooms_min);
-  const bedsMax = numberOf(b.bedrooms_max);
-  const bathsMin = numberOf(b.bathrooms_min);
+  const budgetMin = moneyOf(b.budget_min);
+  const budgetMax = moneyOf(b.budget_max);
+  const beds = floorOf(b.bedrooms_min);
+  const bedsMax = floorOf(b.bedrooms_max);
+  const bathsMin = floorOf(b.bathrooms_min);
   const limit = numberOf(b.limit);
   if (budgetMin === undefined) return { error: "budget_min must be a number." };
   if (budgetMax === undefined) return { error: "budget_max must be a number." };
@@ -659,7 +675,7 @@ function briefOf(b: Record<string, unknown>): Brief | { error: string } {
     locations,
     priceMin: budgetMin,
     priceMax: budgetMax,
-    currency: typeof b.currency === "string" && b.currency.trim().toUpperCase() === "USD" ? "USD" : "TTD",
+    currency: currencyOrDefault(b.currency),
     beds,
     bedsMax,
     bathsMin,

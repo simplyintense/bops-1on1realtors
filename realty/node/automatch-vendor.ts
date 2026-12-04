@@ -6,9 +6,10 @@ import { applySizeGate, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst } f
 import { askTypeOf, listingTypeOfWord } from "../flow/property-category.ts";
 import { propertyKindFromCrm } from "../flow/taxonomy.ts";
 import type { Listing } from "../flow/source.ts";
+import { normalizeCurrency } from "../flow/money-amount.ts";
 import type { CrmClientDemand } from "../crm.ts";
 import type { AgentReply, Env } from "./agent-search.ts";
-import { AUTOMATCH_MAX_LIMIT, automatchAuthReply, excerptOf, isRegionWord, numberOf, placeWithoutRegion, publicUrlOf, scoringContext, storedRows, type ScoringContext } from "./automatch-client.ts";
+import { AUTOMATCH_MAX_LIMIT, automatchAuthReply, excerptOf, isRegionWord, moneyOf, numberOf, placeWithoutRegion, publicUrlOf, scoringContext, storedRows, type ScoringContext } from "./automatch-client.ts";
 import { sharedCrmSource } from "./crm-shared.ts";
 import { periskopeRoot } from "./periskope-root.ts";
 import type { SearchRow } from "./search-store.ts";
@@ -151,11 +152,10 @@ async function clientsOf(env: Env, o: AutomatchVendorOpts): Promise<CrmClientDem
 /** "sale", "buy", "for-sale", "For Sale" are sale; "rent", "for-rent", "lease", "To Let" are rent; anything else is null. */
 const listingTypeOf = listingTypeOfWord;
 
-/** TTD or USD in any case. Absent or null is TTD; anything else is null. */
+/** TTD or USD in the CRM's wording ("usd", "US$", "TT$"). Absent or null is TTD; anything else, blank included, is null. */
 function currencyOf(v: unknown): "TTD" | "USD" | null {
   if (v == null) return "TTD";
-  const c = typeof v === "string" ? v.trim().toUpperCase() : "";
-  return c === "TTD" || c === "USD" ? c : null;
+  return normalizeCurrency(v);
 }
 
 /**
@@ -171,7 +171,7 @@ function offerOf(b: Record<string, unknown>): Offer | { error: string } {
   const names = [...new Set((list as string[]).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean))];
   if (!names.length) return { error: "location is required." };
 
-  const price = numberOf(b.price);
+  const price = moneyOf(b.price);
   const beds = numberOf(b.bedrooms);
   const baths = numberOf(b.bathrooms);
   const limit = numberOf(b.limit);
