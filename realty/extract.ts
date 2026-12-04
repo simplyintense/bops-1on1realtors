@@ -430,6 +430,8 @@ export function findInterest(text: string): Interest {
   const rent = /\b(rent|rental|renting|lease|leasing|to let)\b/i.test(text);
   const buy = /\b(buy|buying|purchase|purchasing|for sale|mortgage)\b/i.test(text);
   const types = TYPES.filter(([t, re]) => re.test(t === "house" ? text.replace(/\btown\s?houses?\b|\bTH\b/gi, " ") : t === "apartment" ? text.replace(NOT_APARTMENT, " ") : text)).map(([t]) => t);
+  // "Commercial unit or building", "office units": a unit beside a commercial word is the commercial space, not an apartment. Only an apartment, apt or flat is.
+  if (types.includes("commercial") && types.includes("apartment") && !/\b(apartments?|apts?|flats?)\b/i.test(text.replace(NOT_APARTMENT, " "))) types.splice(types.indexOf("apartment"), 1);
   if (findDevelopments(text).length && types.length === 0) types.unshift("apartment");
   const b = BEDS_RE.exec(text);
   const first = b ? bedCount(b[1]) : null;

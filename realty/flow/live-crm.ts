@@ -7,6 +7,7 @@ import { channelFromSource, propertyKindFromCrm } from "./taxonomy.ts";
 import { runtimeEnv } from "./env.ts";
 import { listingIsFurnishingFlexible } from "./furnishing.ts";
 import { lotSqftOfListing } from "./size.ts";
+import { listingTypeOfWord } from "./property-category.ts";
 
 /**
  * The lead flow's CrmSource over the live 1on1 CRM, read-only. Every request goes through Crm.read /
@@ -416,10 +417,7 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
 }
 
 export function listingTypeFromCrm(v: string | null): ListingType | null {
-  const t = (v ?? "").trim().toLowerCase().replace(/[-_\s]+/g, " ");
-  if (/^(for )?(rent|rental|lease)$/.test(t)) return "rent";
-  if (/^(for )?sale$/.test(t)) return "sale";
-  return null;
+  return listingTypeOfWord(v);
 }
 
 /** The CRM's deal as a listing type: buy is sale, rent is rent; anything else (or null) is null, so listing_type decides. */
