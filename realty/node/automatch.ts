@@ -3,6 +3,7 @@ import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
 import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, isOwnListingAdvert, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
 import { applySizeGate, type FlexConfirm, type SizeHold } from "../flow/size-gate.ts";
+import { heldForReview } from "../flow/review-holds.ts";
 import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
@@ -111,11 +112,14 @@ export type AutomatchResult = {
   pairs: AutomatchRow[];
 };
 
+/** The hold on a stored request that may cover several clients (review-holds.ts): never emailed, the desk shows it for a check. */
+const REVIEW_HOLD: SizeHold = { kind: "review", text: "This post looks like it covers several clients: check which request it is before sending" };
+
 /**
  * `sizeGate: false` leaves the square footage check out (the dry-run comparison only, realty/cli/size-gate-dry-run.ts). Absent or true is
  * the desk's rule: a pair the gate excludes is dropped from every count and list, and a held one is marked.
  */
-export type AutomatchOpts = { env?: Env; root?: string; seam?: CrmSeam; fetcher?: typeof fetch; areas?: AreaResolver; now?: Date; sizeGate?: boolean };
+export type AutomatchOpts = { env?: Env; root?: string; seam?: CrmSeam; fetcher?: typeof fetch; areas?: AreaResolver; now?: Date; sizeGate?: boolean; reviewHeld?: readonly string[] };
 
 /** What a signed-in staff member is shown: the matching run's totals, and the pairs they may see (scopeAutomatch). */
 export type ScopedAutomatch = Omit<AutomatchResult, "dedupe"> & {
@@ -191,7 +195,11 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
     return requestId != null ? confirmed.get(requestId) : undefined;
   };
   // The square footage gate (size-gate.ts) comes before the feedback, the folding and the counts, so an excluded pair vanishes from all of them.
-  const scored = o.sizeGate === false ? scoredAll : applySizeGate(scoredAll, { flexConfirmed });
+  const gated = o.sizeGate === false ? scoredAll : applySizeGate(scoredAll, { flexConfirmed });
+  // A stored request on the review list (review-holds.ts: a post that mixes several clients) is held for review whatever the size gate said: shown, never emailed.
+  const gatedAsks = new Set(gated.map((p) => p.ask.id));
+  const reviewAsks = new Set(usable.filter((d) => gatedAsks.has(d.id) && heldForReview(postIdOf(d.id), o.reviewHeld)).map((d) => d.id));
+  const scored = gated.map((p) => (reviewAsks.has(p.ask.id) ? { ...p, sizeHold: REVIEW_HOLD } : p));
   // The agents' feedback (flow/agent-feedback.ts) changes what's matched, before the folding and the bands.
   const statuses = store.matchStatuses();
   const learned = learnFromFeedback(scored, statuses, postIdOf);
@@ -206,7 +214,8 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
     return requestId != null && marks.has(`${requestId}|${ourListingKey(listing)}`);
   };
   const names = new Map<number, string>(agents.flatMap((a) => (a.name ? [[a.id, a.name] as const] : [])));
-  const groups = foldSameSenderPairs(others, hasMark);
+  // A row folds several asks: if any of them is held for review, the row is (the row's own best ask may not be the one that trips it).
+  const groups = foldSameSenderPairs(others, hasMark).map((g) => (g.foldedAskIds.some((id) => reviewAsks.has(id)) ? { ...g, sizeHold: REVIEW_HOLD } : g));
   const dedupe = dedupeCounts(others, hasMark);
   const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId, names, agents));
   return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents, listings: crm.listings, demand };

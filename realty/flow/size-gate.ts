@@ -81,9 +81,10 @@ export const SIZE_OUT_PENALTY: number | null = null;
 
 /**
  * A held pair's hold, covering the size check and the kind-of-space check (the field is still named sizeHold): "flex" (the agent
- * confirms the client can go smaller), or "use" (check the kind of space first).
+ * confirms the client can go smaller), "use" (check the kind of space first), or "review" (the post may cover several clients:
+ * review-holds.ts, set by automatch.ts). A review hold is never confirmed through size-flex.
  */
-export type SizeHold = { kind: "flex" | "use"; text: string };
+export type SizeHold = { kind: "flex" | "use" | "review"; text: string };
 /** The agent's confirm that the client can go smaller: who confirmed, and when (ISO). */
 export type FlexConfirm = { by: string; at: string };
 /** The tail of a flexible hold's sentence, which a confirm replaces with its own. */
@@ -358,8 +359,9 @@ export function emailable<T extends { sizeHold?: SizeHold }>(rows: readonly T[])
   return rows.filter((r) => !r.sizeHold);
 }
 
-/** The staff-facing name of a hold, for the desk's note ("Held: confirm size flexibility", "Held: confirm the kind of space"). */
+/** The staff-facing name of a hold, for the desk's note ("Held: confirm size flexibility", "Held: confirm the kind of space", "Held: check the request, it may cover several clients"). */
 export function holdLabel(hold: SizeHold): string {
+  if (hold.kind === "review") return "Held: check the request, it may cover several clients";
   return hold.kind === "flex" ? "Held: confirm size flexibility" : "Held: confirm the kind of space";
 }
 
