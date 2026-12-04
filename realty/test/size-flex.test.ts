@@ -52,7 +52,7 @@ const FLAT = (over: Partial<Listing> = {}): Listing => ({
   ...over,
 });
 
-/** The ask asks for 1,000 sq ft. 900 sq ft is 10% under (a flex hold), 1,000 fits, and no floor area listed is a verify hold. */
+/** The ask asks for 1,000 sq ft. 900 sq ft is 10% under (a flex hold), 1,000 fits, and no floor area listed is unknown: sent, scored lower. */
 const FLEX = "Flex flat, Westmoorings";
 const VERIFY = "Verify flat, Westmoorings";
 const FITS = "Fits flat, Westmoorings";
@@ -198,15 +198,16 @@ test("the route: a bad body is 400, a pair not on the page is 404, and nothing i
   assert.deepEqual(new PeriskopeStore(root).sizeFlexConfirms(), []);
 });
 
-test("the route: a row that is not waiting on a size confirm is 409 (a fitting row, a verify hold), and clearing an unconfirmed row is 409", async () => {
+test("the route: a row that is not waiting on a size confirm is 409 (a fitting row, a row with an unknown size), and clearing an unconfirmed row is 409", async () => {
   const root = seeded();
   const pairs = await runRows(root);
   const fits = must(rowFor(pairs, REQ_1, FITS));
   const verify = must(rowFor(pairs, REQ_1, VERIFY));
-  assert.equal(verify.sizeHold?.kind, "verify");
+  assert.equal(verify.sizeHold, undefined, "an unknown size is not held");
+  assert.equal(verify.sizeUnknown?.points, 5, "it is scored lower instead");
   const notWaiting = { status: 409, body: { error: "That match isn't waiting on a size confirm." } };
   assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: fits.listingKey }, OWNER), notWaiting);
-  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: verify.listingKey }, OWNER), notWaiting, "a verify hold cannot be confirmed");
+  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: verify.listingKey }, OWNER), notWaiting, "an unknown size has no flex hold to confirm");
   const flex = must(rowFor(pairs, REQ_1, FLEX));
   assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey, clear: true }, OWNER), { status: 409, body: { error: "That match isn't confirmed flexible on size." } });
   assert.deepEqual(new PeriskopeStore(root).sizeFlexConfirms(), []);
@@ -233,15 +234,18 @@ test("the effect: before the confirm the flex row is held and not emailable; aft
   assert.equal(emailable([back]).length, 0);
 });
 
-test("a confirm is per ask: another request's flex hold stays held, and the verify hold is never cleared by it", async () => {
+test("a confirm is per ask: another request's flex hold stays held, and an unknown size is never cleared by it", async () => {
   const root = seeded();
   const pairs = await runRows(root);
   const flex = must(rowFor(pairs, REQ_1, FLEX));
   assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey }, OWNER)).status, 200);
   const after = await runRows(root);
   assert.equal(must(rowFor(after, REQ_2, FLEX)).sizeHold?.kind, "flex", "the other request is still held");
-  assert.equal(must(rowFor(after, REQ_1, VERIFY)).sizeHold?.kind, "verify", "a verify hold stays on the same ask");
-  assert.deepEqual(emailable(after.filter((p) => p.ask.postId === REQ_2)).map((p) => p.listing.title), [FITS]);
+  const unknown = must(rowFor(after, REQ_1, VERIFY));
+  assert.equal(unknown.sizeHold, undefined, "still not held");
+  assert.equal(unknown.sizeUnknown?.points, 5, "the unknown size stays on the same ask");
+  assert.equal(unknown.sizeFlex, undefined, "and is not a flex confirm");
+  assert.deepEqual(emailable(after.filter((p) => p.ask.postId === REQ_2)).map((p) => p.listing.title), [FITS, VERIFY], "the unknown-size flat is not held, so it is emailable (scored lower)");
 });
 
 test("the alert path: a still-held row is never alerted or sent; once confirmed it is an alert", async () => {

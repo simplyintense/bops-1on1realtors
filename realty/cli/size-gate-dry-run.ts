@@ -4,7 +4,7 @@ import { ourListingKey } from "../flow/agent-feedback.ts";
 import type { CrmSeam } from "../flow/crm-seam.ts";
 import { bandOf, type AutomatchAsk } from "../flow/automatch.ts";
 import { askedSizeLabel, sizeLabel, sqftLabel, type Size } from "../flow/size.ts";
-import { listingFloorSqft, sizeBand, sizeGate } from "../flow/size-gate.ts";
+import { applySizeUnknownPenalty, listingFloorSqft, SIZE_OUT_PENALTY, sizeBand, sizeGate, sizeUnconfirmedMayBeEmailed, sizeUnknownPenaltyOf } from "../flow/size-gate.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
 import { argValue, searchRoot } from "./search-args.ts";
@@ -19,14 +19,19 @@ import { argValue, searchRoot } from "./search-args.ts";
  * asked size only. Its counts are of the pairs at 50 and above (the desk's rows, after folding the reposts).
  */
 
-/** How a before pair fares under the gate: unchanged, excluded (too small or too big), or held (flexibility, or verification). */
-export type Outcome = "unchanged" | "excluded under" | "excluded over" | "held flex" | "held verify";
+/**
+ * How a before pair fares under the gate: unchanged, excluded (too small or too big), held (flexibility), or scored lower (the size
+ * can't be compared, or a known out size kept with SIZE_OUT_PENALTY). A scored-lower pair is still sent.
+ */
+export type Outcome = "unchanged" | "excluded under" | "excluded over" | "held flex" | "scored lower";
 
 type Compared = {
   row: AutomatchRow;
   band: "strong" | "fair";
   outcome: Outcome;
   text: string | null;
+  /** The score once the gate has taken its points off (a scored-lower pair): the band it would be emailed in. */
+  after: number;
   ask: AutomatchAsk;
   listing: Listing | null;
 };
@@ -43,11 +48,22 @@ function readOf(ask: AutomatchAsk, l: Listing): number | null {
   return askedOf(ask)?.word === "floor area" ? listingFloorSqft(l) : (l.lotSqft ?? null);
 }
 
+/** The score a scored-lower pair keeps: the unknown size's penalty (with its floor), or the known out size's SIZE_OUT_PENALTY. Else unchanged. */
+function afterScoreOf(score: number, ask: AutomatchAsk, l: Listing, outcome: Outcome): number {
+  if (outcome !== "scored lower") return score;
+  if (sizeGate(ask, l).verdict === "unknown") {
+    const { points, floor } = sizeUnknownPenaltyOf(ask, l);
+    return applySizeUnknownPenalty(score, points, floor);
+  }
+  return Math.max(0, score - (SIZE_OUT_PENALTY ?? 0));
+}
+
 /** The outcome of one before pair under the gate, with the gate's own sentence. */
 function outcomeOf(ask: AutomatchAsk, l: Listing): { outcome: Outcome; text: string | null } {
   const g = sizeGate(ask, l);
   if (g.verdict === "none" || g.verdict === "fits") return { outcome: "unchanged", text: g.verdict === "fits" ? g.text : null };
-  if (g.verdict === "held") return { outcome: g.hold.kind === "flex" ? "held flex" : "held verify", text: g.hold.text };
+  if (g.verdict === "held") return { outcome: "held flex", text: g.hold.text };
+  if (g.verdict === "unknown" || SIZE_OUT_PENALTY != null) return { outcome: "scored lower", text: g.text };
   const asked = askedOf(ask);
   const have = readOf(ask, l);
   const band = asked && have != null ? sizeBand(have, asked.asked) : null;
@@ -60,8 +76,9 @@ function compare(before: readonly AutomatchRow[], listings: ReadonlyMap<string, 
     const band = bandOf(row.score) ?? "fair";
     const listing = listings.get(row.listingKey) ?? null;
     const ask = row.ask;
-    if (!listing) return { row, band, outcome: "unchanged", text: null, ask, listing: null };
-    return { row, band, ...outcomeOf(ask, listing), ask, listing };
+    if (!listing) return { row, band, outcome: "unchanged", text: null, after: row.score, ask, listing: null };
+    const got = outcomeOf(ask, listing);
+    return { row, band, ...got, after: afterScoreOf(row.score, ask, listing, got.outcome), ask, listing };
   });
 }
 
@@ -103,10 +120,11 @@ export async function sizeGateDryRun(o: { root?: string; asks?: readonly string[
   const on = await automatchRun(opts);
   const listings = new Map(off.listings.map((l) => [ourListingKey(l), l] as const));
   const compared = compare(off.result.pairs, listings);
-  const zero = (): Record<Outcome, number> => ({ unchanged: 0, "excluded under": 0, "excluded over": 0, "held flex": 0, "held verify": 0 });
+  const zero = (): Record<Outcome, number> => ({ unchanged: 0, "excluded under": 0, "excluded over": 0, "held flex": 0, "scored lower": 0 });
   const byBand = { strong: zero(), fair: zero() };
   for (const c of compared) byBand[c.band][c.outcome] += 1;
-  const strongNotEmailed = compared.filter((c) => c.band === "strong" && !c.row.ourAgent && c.outcome !== "unchanged").length;
+  // A strong pair stops being emailed when the gate drops it, holds it, or takes its points off and it is no longer strong.
+  const strongNotEmailed = compared.filter((c) => c.band === "strong" && !c.row.ourAgent && (c.outcome === "excluded under" || c.outcome === "excluded over" || c.outcome === "held flex" || (c.outcome === "scored lower" && !sizeUnconfirmedMayBeEmailed(bandOf(c.after))))).length;
   const asks: Record<string, Compared[]> = {};
   for (const id of o.asks ?? []) asks[id] = compared.filter((c) => c.ask.id === id);
   const sample = compared.filter((c) => c.outcome !== "unchanged").slice(0, SAMPLE);
@@ -135,7 +153,7 @@ export function summaryText(r: SizeGateDryRun): string {
     const b = r.byBand[band];
     const total = Object.values(b).reduce((n, v) => n + v, 0);
     out.push(
-      `Before ${band} (${total}): excluded ${b["excluded under"] + b["excluded over"]} (under ${b["excluded under"]}, over ${b["excluded over"]}), held flex ${b["held flex"]}, held to verify ${b["held verify"]}, unchanged ${b.unchanged}`,
+      `Before ${band} (${total}): excluded ${b["excluded under"] + b["excluded over"]} (under ${b["excluded under"]}, over ${b["excluded over"]}), held flex ${b["held flex"]}, scored lower ${b["scored lower"]}, unchanged ${b.unchanged}`,
     );
   }
   out.push(`Before strong pairs from agents' asks that would no longer be emailed: ${r.strongNotEmailed}`);

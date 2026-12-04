@@ -43,6 +43,8 @@ export type LeadInput = {
   sizeHold?: SizeHold;
   /** The agent's "client is flexible on size" confirm on the row: who and when (size-flex.ts). */
   sizeFlex?: FlexConfirm;
+  /** The listing's size can't be compared, so the row is scored lower by `points` (size-gate.ts). Its sentence is in the reason. */
+  sizeUnknown?: { points: number; text: string };
   ask: {
     /** The ask's request id (requestIdOf of its first message), or null when it has none (no card then). */
     postId: string | null;
@@ -133,6 +135,8 @@ export type LeadCardView = {
   hold?: SizeHold;
   /** The agent's flexibility confirm, when given: who and when. */
   sizeFlex?: FlexConfirm;
+  /** The listing's size can't be compared: the card is scored lower by these points (the reason says why). No chip. */
+  sizeUnknown?: { points: number; text: string };
 };
 
 /** One ask's cards for one agent (or the office): the desk's header is shown once, then one sub-block per listing. */
@@ -423,6 +427,7 @@ export function leadsView(
       follow,
       ...(r.sizeHold ? { hold: r.sizeHold } : {}),
       ...(r.sizeFlex ? { sizeFlex: r.sizeFlex } : {}),
+      ...(r.sizeUnknown ? { sizeUnknown: r.sizeUnknown } : {}),
     });
   }
   return { cards, groups: groupLeadCards(cards), hidden, attention };

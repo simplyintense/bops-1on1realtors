@@ -14,6 +14,7 @@ import {
 } from "./automatch-alert.ts";
 import { bandOf } from "./automatch.ts";
 import type { Env } from "./env.ts";
+import { sizeUnconfirmedMayBeEmailed } from "./size-gate.ts";
 
 /**
  * The softer Auto-Match email: "potential match, budget not given". For a request that gives no budget figure ("market budget",
@@ -26,6 +27,8 @@ import type { Env } from "./env.ts";
  * A pair is a candidate only when ALL of these hold (isSoftCandidate):
  *   - the request gives no budget figure (neither a ceiling nor a floor), and no price part can have been scored
  *   - it is not already strong (a strong pair keeps the ordinary alert only, never both) and is a FAIR row (50 or more)
+ *   - its size is not unconfirmed: a pair with an unconfirmed size is emailed only when STRONG, so a FAIR one with an unconfirmed size is
+ *     not a candidate ("size unconfirmed, fair only")
  *   - same area only: not nearby, not an umbrella region ("North West"), and not the Desk's own guess of the area
  *   - the sale or rent and the kind of place line up (the matcher's eligibility), and, when the request names bedrooms, the listing's
  *     bedrooms are known and inside the asked bedrooms (not one more)
@@ -72,6 +75,7 @@ export function softCandidateMiss(r: SoftInput, now: Date): string | null {
   const band = bandOf(r.score);
   if (band === "strong") return "already strong";
   if (band !== "fair") return "below fair";
+  if (r.sizeUnknown && !sizeUnconfirmedMayBeEmailed(band)) return "size unconfirmed, fair only";
   if (r.ask.budget != null) return "has a budget";
   if (r.areaRelation !== "same") return "not the same area";
   if (r.ask.areaGuess) return "area is a guess";

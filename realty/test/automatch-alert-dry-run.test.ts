@@ -61,7 +61,7 @@ test("a dropped pair is listed, and dropping alone keeps the exit code at 0", ()
 });
 
 test("held pairs are never in the would-alert set, but they count as held", () => {
-  const snap = snapshotOf([row({ sizeHold: { kind: "verify" } }), row({ askId: "ask-2", postId: "req-bbb", listingId: "L-200" })], { strong: 2, fair: 0 }, AT);
+  const snap = snapshotOf([row({ sizeHold: { kind: "use" } }), row({ askId: "ask-2", postId: "req-bbb", listingId: "L-200" })], { strong: 2, fair: 0 }, AT);
   assert.deepEqual(snap.wouldAlert.map((r) => r.key), ["req-bbb|L-200"]);
   assert.equal(snap.counts.held, 1);
   assert.equal(snap.counts.emailableStrong, 1);

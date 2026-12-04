@@ -6,22 +6,31 @@
  * before sending. For warehouses, check the actual floor area available to the client. If the listing only gives the land area or the
  * floor area is unclear, hold it for verification."
  *
- * So a pair is one of four things: fits (sent as normal), held for the agent to confirm first, out (dropped from every count and
- * list), or no gate at all when the request names no size. Nothing here sends or writes; the held pairs are kept out of every agent
- * email by the alert paths (emailable), and shown on the desk with a note. Staff-facing wording only. Portable: no node:*, no next.
+ * So a pair is one of five things: fits (sent as normal), held for the agent to confirm first (a little under the ask, a flexible
+ * hold), unknown (the listing's size can't be compared: sent, with a score penalty), out (dropped from every count and list), or no
+ * gate at all when the request names no size. Nothing here sends or writes; the held pairs are kept out of every agent email by the
+ * alert paths (emailable), and shown on the desk with a note. Staff-facing wording only. Portable: no node:*, no next.
+ *
+ * An unknown or unclear size (no floor area listed, only the land area, an unclear marker, a range, a dotted thousands figure, a lot not
+ * listed) is never held: an otherwise good match is not oppressed by a missing figure. Its sentence starts "Size unconfirmed". It takes
+ * SIZE_UNKNOWN_PENALTY points off a residential pair, which never drops it below FAIR (applySizeUnknownPenalty). A land or commercial pair
+ * (landOrCommercialPair) takes SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, also floored at FAIR (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so it is
+ * never dropped from the list because of a missing size. The penalty is kept on the pair's penalty so the feedback can't put it back, and
+ * the pair is noted on the row (`sizeUnknown`). Only a STRONG pair is emailed with an unconfirmed size (sizeUnconfirmedMayBeEmailed).
  *
  * A flexible hold can be cleared by the agent's confirm (`flexConfirmed`: the client said they can go smaller), so that pair is sent
- * with a note. A confirm never clears a "verify" hold (no floor area to check) or a "use" hold (the kind of space, space-use.ts), and
- * never brings back an out pair. The kind-of-space check runs alongside the size check: a warehouse ask is not sent office space.
+ * with a note. A confirm never clears a "use" hold (the kind of space, space-use.ts), and never brings back an out pair. The kind-of-space
+ * check runs alongside the size check: a warehouse ask is not sent office space, and a use hold wins over any size penalty.
  *
  * An ambiguous size (a text that names several different figures for one kind, "Office 1: 240 sq ft, Office 4: 280 sq ft", see
  * findSizesDetailed) is stored as no size. On a request that means no size asked: no gate, the pair is scored as before. On a listing
- * it means no size listed, so the gate holds the match for verification rather than guessing which figure is the listing's.
+ * it means no size listed, so the gate scores the match lower rather than guessing which figure is the listing's.
  */
 
 import { askedSizeLabel, SQFT_PER_ACRE, sizeLabel, sizeOfField, sqftLabel, type Size } from "./size.ts";
-import { spaceUseGate } from "./space-use.ts";
-import type { AutomatchPair } from "./automatch.ts";
+import { categoryOfListing, categoryOfRequest } from "./live-match.ts";
+import { askSpaceUse, spaceUseGate } from "./space-use.ts";
+import { FAIR, type AutomatchAsk, type AutomatchPair } from "./automatch.ts";
 import type { Listing } from "./source.ts";
 import type { CrmClientDemand } from "../crm.ts";
 
@@ -48,10 +57,33 @@ export const SIZE_OVER_RANGE = 0.25;
 export const SIZE_OVER_SINGLE = 0.5;
 
 /**
- * A held pair's hold, covering the size check and the kind-of-space check (the field is still named sizeHold): "flex" (the agent
- * confirms the client can go smaller), "verify" (check the floor area first), or "use" (check the kind of space first).
+ * Points off a residential pair whose listing's size can't be compared: no floor area listed (or only its land area), an unclear or
+ * range or dotted figure, or no lot listed for a lot ask. Staff-tunable. The pair is still matched and never drops below FAIR for this
+ * penalty alone (applySizeUnknownPenalty), so a strong match can fall to FAIR but no lower.
  */
-export type SizeHold = { kind: "flex" | "verify" | "use"; text: string };
+export const SIZE_UNKNOWN_PENALTY = 5;
+/**
+ * The same penalty for a land or commercial pair (landOrCommercialPair), where the size is the point of the search. Floored at FAIR
+ * (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so a missing size never drops the pair off the list.
+ */
+export const SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL = 15;
+/**
+ * The lowest score the land and commercial penalty may take a pair to, when it started at or above it. 50 is FAIR: the pair stays listed.
+ * A strong match can fall to FAIR, but no lower because of this penalty. The value is a literal (not FAIR) so this file can load without
+ * waiting on automatch.ts, which imports it. Set to null only if a drop below FAIR (and off the list) is wanted.
+ */
+export const SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL: number | null = 50;
+/**
+ * A KNOWN size clearly out of range (under 75% of the least asked, or far over the most: the "out" band). null: the pair is dropped,
+ * exactly as before. A number: the pair is kept with that many points off and a note, instead of dropped. Staff-tunable.
+ */
+export const SIZE_OUT_PENALTY: number | null = null;
+
+/**
+ * A held pair's hold, covering the size check and the kind-of-space check (the field is still named sizeHold): "flex" (the agent
+ * confirms the client can go smaller), or "use" (check the kind of space first).
+ */
+export type SizeHold = { kind: "flex" | "use"; text: string };
 /** The agent's confirm that the client can go smaller: who confirmed, and when (ISO). */
 export type FlexConfirm = { by: string; at: string };
 /** The tail of a flexible hold's sentence, which a confirm replaces with its own. */
@@ -60,16 +92,35 @@ export type SizeGate =
   | { verdict: "none" }
   | { verdict: "fits"; text: string }
   | { verdict: "held"; hold: SizeHold }
+  | { verdict: "unknown"; text: string }
   | { verdict: "out"; text: string };
 
 /** A size the ask actually names: a minimum or a maximum set. */
 const namesSize = (s: Size | null | undefined): s is Size => !!s && (s.min != null || s.max != null);
 
+/** A dot as a thousands separator: "10.000", "1.250.000". Read as 10 by sizeOfField, so it is checked first. */
+const DOTTED_THOUSANDS = /\d{1,3}(\.\d{3})+(?!\d)/;
+/** A range written in the text: "5000 to 6000", "5,000-6,000 sq ft", "5000 – 6000". */
+const RANGE_TEXT = /\d\s*(?:-|–|—|to)\s*\d/i;
+
+/**
+ * Why a listing's squareFeet text can't be read as one figure: a range, or a dot used as a thousands separator. Null when it reads
+ * as one figure (or is missing). Pure.
+ */
+export function squareFeetUnclear(raw: string | number | null | undefined): "range" | "dotted" | null {
+  if (raw == null || typeof raw === "number" || !raw) return null;
+  if (DOTTED_THOUSANDS.test(raw)) return "dotted";
+  if (RANGE_TEXT.test(raw)) return "range";
+  const size = sizeOfField(raw, "sqft");
+  return size && size.min != null && size.max != null ? "range" : null;
+}
+
 /**
  * The figure a listing's squareFeet gives, canonical sq ft (min, else max), whatever it measures. Null when it is missing,
- * unparseable, or not above zero.
+ * unparseable, not above zero, a range, or a dotted thousands figure (squareFeetUnclear).
  */
 function squareFeetFigure(l: Pick<Listing, "squareFeet">): number | null {
+  if (squareFeetUnclear(l.squareFeet) != null) return null;
   const size = sizeOfField(l.squareFeet ?? null, "sqft");
   const v = size?.min ?? size?.max ?? null;
   return v != null && v > 0 ? v : null;
@@ -77,7 +128,7 @@ function squareFeetFigure(l: Pick<Listing, "squareFeet">): number | null {
 
 /**
  * The floor area a listing shows, canonical sq ft: the squareFeet figure, but never a land figure. Null when the figure is missing or
- * unparseable, and when the CRM marks it as the land ("land") or as unclear ("unclear"), so the gate holds it for verification rather
+ * unparseable, and when the CRM marks it as the land ("land") or as unclear ("unclear"), so the gate scores it as unknown rather
  * than guessing. Pure.
  */
 export function listingFloorSqft(l: Pick<Listing, "squareFeet" | "sizeBasis">): number | null {
@@ -120,31 +171,40 @@ function bandGate(have: number, asked: Size, word: "floor area" | "lot"): SizeGa
 }
 
 /**
- * The floor-area dimension: held for verification when the CRM's marker says the figure is unclear or is the land, when the figure is
- * missing, or when a commercial or land listing gives its floor as its land; else the band. The marker never changes the lot.
+ * The sentence of an unknown size: it starts "Size unconfirmed" (the note the desk and the vendor reply carry), names what is missing,
+ * and says the pair is scored lower. Pure.
+ */
+const unknownText = (what: string) => `Size unconfirmed: ${what}, scored lower`;
+
+/**
+ * The floor-area dimension: "unknown" (scored lower, not held) when the CRM's marker says the figure is unclear or is the land, when the
+ * figure is missing, a range or a dotted figure, or when a commercial or land listing gives its floor as its land; else the band. The
+ * marker never changes the lot.
  */
 function floorGate(asked: Size, l: Listing): SizeGate {
-  if (l.sizeBasis === "unclear") return { verdict: "held", hold: { kind: "verify", text: "Floor area unclear: verify before sending" } };
+  if (l.sizeBasis === "unclear") return { verdict: "unknown", text: unknownText("floor area unclear") };
   const land = squareFeetFigure(l);
-  if (l.sizeBasis === "land" && land != null) return { verdict: "held", hold: { kind: "verify", text: `Only the land area is listed (${sqftLabel(land)}): verify the floor area before sending` } };
+  if (l.sizeBasis === "land" && land != null) return { verdict: "unknown", text: unknownText(`only the land area is listed (${sqftLabel(land)})`) };
+  const unclear = squareFeetUnclear(l.squareFeet);
+  if (unclear) return { verdict: "unknown", text: unknownText(unclear === "range" ? "floor area unclear (the listing gives a range)" : "floor area unclear (a dotted figure)") };
   const floor = listingFloorSqft(l);
   const lot = l.lotSqft != null && l.lotSqft > 0 ? l.lotSqft : null;
   if (floor == null) {
-    if (lot != null) return { verdict: "held", hold: { kind: "verify", text: `Only the land area is listed (${sqftLabel(lot)}): verify the floor area before sending` } };
-    return { verdict: "held", hold: { kind: "verify", text: "Floor area not listed: verify it before sending" } };
+    if (lot != null) return { verdict: "unknown", text: unknownText(`only the land area is listed (${sqftLabel(lot)})`) };
+    return { verdict: "unknown", text: unknownText("floor area not listed") };
   }
   // A commercial or land listing that gives the same figure for floor and land has not really stated its floor area. A figure the CRM
   // marks as the floor is trusted, so this guess is skipped for it.
   const commercialOrLand = l.propertyKind === "commercial" || l.propertyKind === "land";
   if (l.sizeBasis !== "floor" && commercialOrLand && lot != null && Math.abs(floor - lot) <= 0.01 * lot) {
-    return { verdict: "held", hold: { kind: "verify", text: `Floor area unclear (same figure as the land, ${sqftLabel(floor)}): verify before sending` } };
+    return { verdict: "unknown", text: unknownText(`floor area unclear (same figure as the land, ${sqftLabel(floor)})`) };
   }
   return bandGate(floor, asked, "floor area");
 }
 
-/** The lot dimension: held when the listing gives no lot size, else the band. */
+/** The lot dimension: "unknown" (scored lower, not held) when the listing gives no lot size, else the band. */
 function lotGate(asked: Size, l: Listing): SizeGate {
-  if (l.lotSqft == null || !(l.lotSqft > 0)) return { verdict: "held", hold: { kind: "verify", text: "Lot size not listed: verify it before sending" } };
+  if (l.lotSqft == null || !(l.lotSqft > 0)) return { verdict: "unknown", text: unknownText("lot size not listed") };
   return bandGate(l.lotSqft, asked, "lot");
 }
 
@@ -162,20 +222,85 @@ export function sizeGate(ask: { floor?: Size | null; lot?: Size | null }, l: Lis
 const withNote = (reason: string, text: string) => (reason ? `${reason}, ${text}` : text);
 
 /**
- * The pairs after the square footage and kind-of-space gates: an out pair (either gate) is dropped. Else a "use" hold wins, then a
- * size hold: the held pair keeps its place with `sizeHold` set and the hold's sentence added to its reason. A "flex" hold whose ask
- * the agent has confirmed (`flexConfirmed`) is sent instead, with `sizeFlex` set and a note that the client is flexible. A size fit
- * gets its sentence added; a kind-of-space fit adds nothing, so a warehouse ask on a warehouse keeps its reason as it was. A pair with
- * no size or use asked is untouched. Best order is kept. Pure: the input pairs are not changed.
+ * A known size out of range (SIZE_OUT_PENALTY numeric) taken off a pair: the points go on the pair's `penalty.points` with the furnishing
+ * and kind points, so reapplyPenalties keeps them. Never below 0. The sentence is added to the reason. Pure.
  */
-export function applySizeGate<T extends AutomatchPair>(pairs: readonly T[], o: { flexConfirmed?: (askId: string) => FlexConfirm | undefined } = {}): T[] {
+function penalised<T extends AutomatchPair>(p: T, points: number, text: string): T {
+  return { ...p, score: Math.max(0, p.score - points), reason: withNote(p.reason, text), penalty: { ...p.penalty, points: (p.penalty?.points ?? 0) + points, cap: p.penalty?.cap ?? null } };
+}
+
+/**
+ * The score after an unknown size's penalty. When `fairFloor` is set (FAIR for residential, and for land or commercial:
+ * SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL): a score at or above the floor drops by `points` but never below the floor because of it (so a
+ * strong match can fall to FAIR, and no lower); a score under the floor drops by `points`, never below 0. When `fairFloor` is null there
+ * is no floor, never below 0. Never below 0 in any case. Pure.
+ */
+export function applySizeUnknownPenalty(score: number, points: number, fairFloor: number | null): number {
+  const after = score - points;
+  if (fairFloor != null && score >= fairFloor) return Math.max(fairFloor, after);
+  return Math.max(0, after);
+}
+
+/**
+ * Whether a pair with an unconfirmed size may be emailed, given its band after the penalty. Only STRONG: a FAIR pair whose size is
+ * unconfirmed is not emailed as a match (the softer "budget not given" email leaves it out too). Pure.
+ */
+export function sizeUnconfirmedMayBeEmailed(band: "strong" | "fair" | null): boolean {
+  return band === "strong";
+}
+
+/** The words that name a land or commercial space in a request's text or type (a warehouse, office, retail, shop, showroom, venue, or commercial). */
+const LAND_COMMERCIAL_WORDS = /\b(warehouses?|offices?|retail|shops?|showrooms?|venues?|commercial)\b/i;
+
+/**
+ * Whether the pair is after land or commercial space, so an unknown size costs SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL (floored at FAIR). It
+ * is when the ask seeks land or commercial: its category is land or commercial (categoryOfRequest); or it names a warehouse or an office
+ * (askSpaceUse); or it asks for a lot size only; or its type or text names a warehouse, office, retail, shop, showroom, venue or
+ * commercial. Or when the LISTING is land or commercial (categoryOfListing), whatever the ask. Pure.
+ */
+export function landOrCommercialPair(ask: Pick<AutomatchAsk, "type" | "beds" | "text" | "floor" | "lot">, listing: Listing): boolean {
+  const category = categoryOfRequest(ask.type ?? null, ask.beds ?? null);
+  if (category === "land" || category === "commercial") return true;
+  if (askSpaceUse(ask) != null) return true;
+  if (namesSize(ask.lot) && !namesSize(ask.floor)) return true;
+  if (LAND_COMMERCIAL_WORDS.test(ask.type ?? "") || LAND_COMMERCIAL_WORDS.test(ask.text ?? "")) return true;
+  const listed = categoryOfListing(listing);
+  return listed === "land" || listed === "commercial";
+}
+
+/**
+ * The penalty an unknown size costs this pair: the land or commercial one (floored at SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, FAIR) for
+ * landOrCommercialPair, else the residential one (floored at FAIR). Pure.
+ */
+export function sizeUnknownPenaltyOf(ask: Pick<AutomatchAsk, "type" | "beds" | "text" | "floor" | "lot">, listing: Listing): { points: number; floor: number | null } {
+  return landOrCommercialPair(ask, listing) ? { points: SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, floor: SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL } : { points: SIZE_UNKNOWN_PENALTY, floor: FAIR };
+}
+
+/**
+ * The pairs after the square footage and kind-of-space gates. An out pair (kind of space, or a size dropped as out: see SIZE_OUT_PENALTY)
+ * is dropped. Else a "use" hold wins, with no size penalty: the held pair keeps its place with `sizeHold` set and the hold's sentence
+ * added to its reason. A "flex" hold whose ask the agent has confirmed (`flexConfirmed`) is sent instead, with `sizeFlex` set and a note
+ * that the client is flexible. An unknown size is sent with a penalty (sizeUnknownPenaltyOf: SIZE_UNKNOWN_PENALTY with the FAIR floor, or
+ * the land and commercial one with none), the sentence added and `sizeUnknown` set, and the penalty kept on `penalty.sizeUnknown`. A size
+ * fit gets its sentence added; a kind-of-space fit adds nothing, so a warehouse ask on a warehouse keeps its reason as it was. A pair with
+ * no size or use asked is untouched. Best order is kept. Pure: the input pairs are not changed.
+ *
+ * `outPenalty` overrides SIZE_OUT_PENALTY (tests use it to take the numeric path). With a number, a size out pair is kept with that many
+ * points off and its sentence, instead of being dropped.
+ */
+export function applySizeGate<T extends AutomatchPair>(pairs: readonly T[], o: { flexConfirmed?: (askId: string) => FlexConfirm | undefined; outPenalty?: number | null } = {}): T[] {
+  const outPenalty = o.outPenalty !== undefined ? o.outPenalty : SIZE_OUT_PENALTY;
   const out: T[] = [];
   for (const p of pairs) {
     const size = sizeGate(p.ask, p.listing);
     const use = spaceUseGate(p.ask, p.listing);
-    if (size.verdict === "out" || use.verdict === "out") continue;
+    if (use.verdict === "out") continue;
+    if (size.verdict === "out" && outPenalty == null) continue;
     if (use.verdict === "held") {
+      // A use hold wins: the size is not scored against the pair (no size penalty on a pair held for its kind of space).
       out.push({ ...p, reason: withNote(p.reason, use.hold.text), sizeHold: use.hold });
+    } else if (size.verdict === "out") {
+      out.push(penalised(p, outPenalty ?? 0, size.text));
     } else if (size.verdict === "held") {
       const confirm = size.hold.kind === "flex" ? o.flexConfirmed?.(p.ask.id) : undefined;
       if (confirm) {
@@ -184,6 +309,11 @@ export function applySizeGate<T extends AutomatchPair>(pairs: readonly T[], o: {
       } else {
         out.push({ ...p, reason: withNote(p.reason, size.hold.text), sizeHold: size.hold });
       }
+    } else if (size.verdict === "unknown") {
+      const { points, floor } = sizeUnknownPenaltyOf(p.ask, p.listing);
+      const score = applySizeUnknownPenalty(p.score, points, floor);
+      const penalty = { ...p.penalty, points: p.penalty?.points ?? 0, cap: p.penalty?.cap ?? null, sizeUnknown: { points, floor } };
+      out.push({ ...p, score, reason: withNote(p.reason, size.text), penalty, sizeUnknown: { points, text: size.text } });
     } else if (size.verdict === "fits") {
       out.push({ ...p, reason: withNote(p.reason, size.text) });
     } else {
@@ -228,10 +358,8 @@ export function emailable<T extends { sizeHold?: SizeHold }>(rows: readonly T[])
   return rows.filter((r) => !r.sizeHold);
 }
 
-/** The staff-facing name of a hold, for the desk's note ("Held: confirm size flexibility", "Held: verify floor area", "Held: confirm the kind of space"). */
+/** The staff-facing name of a hold, for the desk's note ("Held: confirm size flexibility", "Held: confirm the kind of space"). */
 export function holdLabel(hold: SizeHold): string {
-  if (hold.kind === "flex") return "Held: confirm size flexibility";
-  if (hold.kind === "use") return "Held: confirm the kind of space";
-  return "Held: verify floor area";
+  return hold.kind === "flex" ? "Held: confirm size flexibility" : "Held: confirm the kind of space";
 }
 

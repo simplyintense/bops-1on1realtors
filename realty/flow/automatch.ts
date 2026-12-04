@@ -13,7 +13,7 @@ import { listingTypeWord } from "./listing-title.ts";
 import type { Listing } from "./source.ts";
 import type { FeatureCode } from "./search-filters.ts";
 import { askedSizeLabel, sizeLabel, type Size } from "./size.ts";
-import { listingFloorSqft, type FlexConfirm, type SizeHold } from "./size-gate.ts";
+import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeHold } from "./size-gate.ts";
 
 /**
  * 1on1 CRM Automatch: WhatsApp demand (people looking, from the search store) against our active CRM listings, each pair
@@ -52,14 +52,17 @@ import { listingFloorSqft, type FlexConfirm, type SizeHold } from "./size-gate.t
  *
  * Square footage (size-gate.ts) is a firm check, not a score part, and it runs before the feedback and the folding: when the request
  * names a floor area (or, failing that, a lot size), a listing far too small or far too big is dropped from every count and list. A
- * listing a little under the ask (down to 75% of the least asked) is held for the agent to confirm the client can go smaller, and one
- * with no floor area or lot size listed, or a commercial listing whose floor area is just its land figure, is held for verification.
- * Once the agent confirms that flexibility the pair is sent with a note (`sizeFlex`); a verify hold is never cleared that way. A
- * commercial ask for a warehouse or an office is also checked against the kind of space listed (space-use.ts): the other kind is
- * dropped, and a listing that shows no kind is held for the agent to check.
+ * listing a little under the ask (down to 75% of the least asked) is held for the agent to confirm the client can go smaller. A listing
+ * with no floor area or lot size listed, or only its land area, or an unclear one (a range, or a dotted figure like "10.000"), is not
+ * held: it is still matched, its note starts "Size unconfirmed", and it takes a penalty. A residential pair loses SIZE_UNKNOWN_PENALTY,
+ * but never drops below FAIR because of it (a strong match can fall to FAIR). A land or commercial pair (landOrCommercialPair) loses
+ * SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, also floored at FAIR (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so it is never dropped from the list because of a missing size. The penalty is kept on `penalty.sizeUnknown` so the
+ * feedback can't put it back, and the pair is noted on the row (`sizeUnknown`). Once the agent confirms flexibility the held pair is sent
+ * with a note (`sizeFlex`). A commercial ask for a warehouse or an office is also checked against the kind of space listed (space-use.ts): the
+ * other kind is dropped, and a listing that shows no kind is held for the agent to check; a use hold takes no size penalty.
  * A held pair is never emailed to an agent. A request with no size is scored exactly as before. A text naming several different figures
  * for one kind stores no size for that kind (flow/size.ts): on a request it is "no size asked"; on a listing it is "no size listed", so
- * the pair is held for verification.
+ * the pair is scored lower as unknown.
  *
  * Reposts that hit the same listing are one row (foldSameSenderPairs): the same request from one sender (near-identical
  * text, or the same sender with the same sale or rent, beds, budget within 15% and posted within 14 days). The row is the
@@ -141,17 +144,20 @@ export type AreaRelation = "same" | "nearby";
 /** `lot` is present only when the ask and the listing both gave a lot size; absent means "not compared", not 0. */
 export type ScoreParts = { price: number; area: number; beds: number; saleRent: number; kind: number; recency: number; lot?: number; features?: number };
 /**
- * `penalty` is what scorePair took off after the parts (furnishing and kind mismatches) and the cap that came with it (furnishing,
- * or a region-only ask's REGION_ONLY_SCORE_CAP; a region-only pair can have points 0 here), so
- * reapplyPenalties can put them back after the agents' feedback rescored a pair from its parts. Absent when there was none.
+ * `penalty` is what was taken off after the parts and the cap that came with it, so reapplyPenalties can put them back after the agents'
+ * feedback rescored a pair from its parts. `points` are the furnishing and kind points (scorePair) and, for a size the gate reads as too
+ * far out with SIZE_OUT_PENALTY set, that many more. `sizeUnknown` is an unconfirmed size's penalty (applySizeGate): its points and its
+ * floor (FAIR for a residential pair, and FAIR for land or commercial: SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), applied after the parts and before the cap. The cap is furnishing,
+ * or a region-only ask's REGION_ONLY_SCORE_CAP (a region-only pair can have points 0 here). Absent when there was none.
  */
-export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null } };
+export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null; sizeUnknown?: { points: number; floor: number | null } } };
 export type Band = "strong" | "fair";
 /**
  * `sizeHold` is set when the square footage or kind-of-space gate (size-gate.ts) holds the pair for the agent to confirm before it is
- * sent. `sizeFlex` is set when the agent has confirmed the client can go smaller, so a flexible size hold was sent instead.
+ * sent. `sizeFlex` is set when the agent has confirmed the client can go smaller, so a flexible size hold was sent instead. `sizeUnknown`
+ * is set when the listing's size can't be compared (no floor area, unclear): the pair is sent, scored lower by `points`, with its note.
  */
-export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation; sizeHold?: SizeHold; sizeFlex?: FlexConfirm };
+export type AutomatchPair = Scored & { ask: AutomatchAsk; listing: Listing; areaRelation: AreaRelation; sizeHold?: SizeHold; sizeFlex?: FlexConfirm; sizeUnknown?: { points: number; text: string } };
 /**
  * One row after folding: the representative pair of one request's reposts on a listing (the marked copy, else the best), the posts
  * they add up to, and every folded ask's id (the representative's included), so a link to any of them still finds the row.
@@ -338,16 +344,19 @@ export function scorePair(ask: Omit<AutomatchAsk, "id">, l: Listing, o: { areaRe
 }
 
 /**
- * The furnishing and kind penalties, applied again after the agents' feedback: a feedback rule that rescores a pair from its
- * parts (agent-feedback.ts, a nearby area marked wrong) would otherwise drop them, and a penalised pair could climb back. A pair
- * never ends above its parts' total less its penalty, nor above its cap. Scores only go down; best first again. Pure.
+ * The penalties, applied again after the agents' feedback: a feedback rule that rescores a pair from its parts (agent-feedback.ts, a
+ * nearby area marked wrong) would otherwise drop them, and a penalised pair could climb back. In order: the parts' total less the
+ * furnishing and kind points; then an unconfirmed size's penalty (applySizeUnknownPenalty, with its floor, if any); then the cap. The
+ * result is never above the pair's score now, so scores only go down; best first again. Pure.
  */
 export function reapplyPenalties<T extends AutomatchPair>(pairs: readonly T[]): T[] {
   return sortPairs(
     pairs.map((p) => {
       if (!p.penalty) return p;
-      let score = Math.min(p.score, Math.max(0, totalScore(p.parts) - p.penalty.points));
+      let score = Math.max(0, totalScore(p.parts) - p.penalty.points);
+      if (p.penalty.sizeUnknown) score = applySizeUnknownPenalty(score, p.penalty.sizeUnknown.points, p.penalty.sizeUnknown.floor);
       if (p.penalty.cap != null) score = Math.min(score, p.penalty.cap);
+      score = Math.min(p.score, score);
       return score === p.score ? p : { ...p, score };
     }),
   );

@@ -7,6 +7,7 @@ import { NEARBY_WRONG_AREA_POINTS } from "../flow/agent-feedback.ts";
 import { AREA_IN_REGION, FAIR, KIND_MISMATCH_PENALTY, RECENCY_TIERS, STRONG, WEIGHT, scorePair, totalScore } from "../flow/automatch.ts";
 import { FURNISHING_LABELS, FURNISHING_MISMATCH_PENALTY, furnishingMismatchPenalty, parseFurnishing } from "../flow/furnishing.ts";
 import { FURNISHING_GLOSSARY_PARSE, howItScoresGuide, sampleBudget, sampleType, workedExamples } from "../flow/how-it-scores.ts";
+import { SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { PRICE_BAND } from "../flow/live-match.ts";
 import { FAIR as UI_FAIR, STRONG as UI_STRONG, scoreBandClass, SCORE_BAND_STYLE } from "../../app/realty/automatch/score-band.ts";
 
@@ -50,6 +51,19 @@ test("the guide's thresholds, weights and penalties are the live scoring constan
   assert.equal(g.factors.find((f) => f.id === "price")?.detail.includes(String(Math.round(PRICE_BAND * 100))), true);
   assert.ok(g.noPenalty[0]!.includes(ffeVsFf === 0 ? "no penalty either way" : String(ffeVsFf)));
   assert.ok(g.teachAndFeedback.some((line) => line.includes(String(NEARBY_WRONG_AREA_POINTS))));
+});
+
+test("the square footage copy: an unknown size is still matched with the live penalties; a far-out size is left out; a little under is held", () => {
+  const line = howItScoresGuide().noPenalty.find((l) => l.startsWith("Square footage is a check"));
+  assert.ok(line, "one square footage line");
+  assert.ok(line.includes(`takes ${SIZE_UNKNOWN_PENALTY} points off`), "the residential penalty, from the constant");
+  assert.ok(line.includes(`takes ${SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL} points off`), "the land and commercial penalty, from the constant");
+  assert.ok(line.includes("is still matched"), "an unknown size is not held");
+  assert.ok(line.includes("left out"), "a known far-out size is left out (SIZE_OUT_PENALTY is null)");
+  assert.ok(line.includes("held until the agent confirms"), "a little under is held until confirmed");
+  assert.ok(line.includes("also never dropping a match below Fair, so it stays listed"), "a land or commercial unknown size is floored at Fair, never dropped");
+  assert.doesNotMatch(line, /with no floor, so that match can drop below Fair/, "the land/commercial penalty is no longer unfloored");
+  assert.doesNotMatch(line, /verif/, "no verify hold any more");
 });
 
 test("worked examples are computed by scorePair, not hardcoded", () => {

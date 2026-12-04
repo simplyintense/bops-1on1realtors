@@ -48,10 +48,12 @@ export type AutomatchRow = {
   ourAgent?: boolean;
   /** How the matcher placed the listing against the asked area: the same place, or a nearby one. Read by the softer "budget not given" email. */
   areaRelation?: "same" | "nearby";
-  /** The square footage gate holds this row for the agent to confirm (or verify) before it is sent. Never emailed. */
+  /** The square footage or kind-of-space gate holds this row for the agent to confirm before it is sent. Never emailed. */
   sizeHold?: SizeHold;
   /** The agent confirmed the client can go smaller, so this flex hold was sent instead: who and when (size-flex.ts). */
   sizeFlex?: FlexConfirm;
+  /** The listing's size can't be compared (no floor area listed, or unclear): sent, scored lower by `points`, with this sentence (size-gate.ts). */
+  sizeUnknown?: { points: number; text: string };
   ask: AutomatchAskRow;
   listing: {
     /** The CRM listing id (the alert records it, so a listing whose url comes or goes is still the same pair). */
@@ -267,6 +269,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
     listingKey: ourListingKey(p.listing),
     ...(p.sizeHold ? { sizeHold: p.sizeHold } : {}),
     ...(p.sizeFlex ? { sizeFlex: p.sizeFlex } : {}),
+    ...(p.sizeUnknown ? { sizeUnknown: p.sizeUnknown } : {}),
   };
 }
 

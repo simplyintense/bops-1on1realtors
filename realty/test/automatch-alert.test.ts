@@ -431,6 +431,13 @@ test("the suggested reply names no type or area the contact did not say: 'a 3 be
   assert.doesNotMatch(several.message.split(". I have ")[0], /in Maraval/);
 });
 
+test("a strong pair whose size is unconfirmed says so in its fit line; a known size does not", () => {
+  const unknown = { ...ROW(), sizeUnknown: { points: 5, text: "Size unconfirmed: floor area not listed, scored lower" } };
+  assert.equal(matchFitText(unknown).endsWith(" Size unconfirmed: check the floor area before you call."), true);
+  assert.equal(matchFitText(unknown).startsWith("This is a strong fit: "), true, "still a strong fit");
+  assert.equal(matchFitText(ROW()).includes("Size unconfirmed"), false);
+});
+
 test("the pure fit line: area (same or nearby), beds (asked, in a range, or one more than the most), the TT$ budget gap (under, over, USD, rent), and the strong opening", () => {
   const under = "This is a strong fit: it's in Maraval, the area they asked for; it has the 3 bedrooms they asked for; it's TT$600k under their budget.";
   assert.equal(matchFitText(ROW()), under);
