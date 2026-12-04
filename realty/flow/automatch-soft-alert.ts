@@ -14,7 +14,7 @@ import {
 } from "./automatch-alert.ts";
 import { bandOf } from "./automatch.ts";
 import type { Env } from "./env.ts";
-import { sizeUnconfirmedMayBeEmailed } from "./size-gate.ts";
+import { sizeUnconfirmedMayBeEmailed, type SizeHold } from "./size-gate.ts";
 
 /**
  * The softer Auto-Match email: "potential match, budget not given". For a request that gives no budget figure ("market budget",
@@ -59,7 +59,7 @@ export const softAlertEnabled = (env: Env = {}): boolean => flagOn(env[SOFT_ALER
 export const softAlertPreview = (env: Env = {}): boolean => flagOn(env[SOFT_ALERT_PREVIEW_FLAG]);
 
 /** What the matcher knew of the pair's area: "same" (the asked place) or "nearby". Present on the node's Automatch rows. */
-export type SoftInput = AlertInput & { areaRelation?: "same" | "nearby"; sizeHold?: unknown };
+export type SoftInput = AlertInput & { areaRelation?: "same" | "nearby"; sizeHold?: SizeHold };
 
 /** A softer-email record. "preview" went to the preview address only and does not count as sent. */
 export type SoftSentKind = "sent" | "preview" | "suppressed";
@@ -71,7 +71,7 @@ const postedOf = (r: SoftInput): string => r.ask.postedAt ?? r.ask.lastSeenAt;
 export function softCandidateMiss(r: SoftInput, now: Date): string | null {
   if (!r.ask.postId) return "no request id";
   if (r.ourAgent) return "a 1on1 agent's own ask";
-  if (r.sizeHold) return "held for the square footage check";
+  if (r.sizeHold) return r.sizeHold.kind === "review" ? "held for a check: may cover several clients" : "held for the square footage check";
   const band = bandOf(r.score);
   if (band === "strong") return "already strong";
   if (band !== "fair") return "below fair";
