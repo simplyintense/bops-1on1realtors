@@ -34,6 +34,8 @@ const CACHE_MS = 30_000;
 const PLACE_LIST_MS = 10 * 60_000;
 
 const BUNDLE_TABLES = ["properties", "property_agents", "images", "locations"];
+/** The tables an Auto-Match alert run can't do without (readHealth): the agents, and the listings and their holders. */
+const READ_FOR_ALERTS = ["agents", "properties", "property_agents"];
 
 const PROPERTY_COLS = [
   "id", "title", "price", "currency", "listing_type", "furnished_status", "address", "city", "region",
@@ -122,6 +124,17 @@ export class LiveCrmSource implements CrmSource {
     if (!this.places) return null;
     await this.bundle().catch(() => null);
     return this.directory;
+  }
+
+  /**
+   * Whether the last reads gave everything an Auto-Match run needs. Incomplete when the agents, properties or property_agents table
+   * was refused (or failed), or DESK_CONTROLLED_PLACES is on and the place list isn't there. Call after agents() and listings().
+   * Only reports; what agents() and listings() return is unchanged.
+   */
+  readHealth(): { complete: boolean; missing: string[] } {
+    const missing = READ_FOR_ALERTS.filter((t) => this.missing.has(t));
+    if (this.places && !this.directory) missing.push("places");
+    return { complete: missing.length === 0, missing };
   }
 
   /** The buyers and tenants for the vendor matching, read only (Crm.clientDemand). Read per call, not cached. */

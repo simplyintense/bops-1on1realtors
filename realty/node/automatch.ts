@@ -4,7 +4,7 @@ import { CachedAreaResolver, type AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, bandOf, dedupeCounts, FAIR, foldSameSenderPairs, isOwnListingAdvert, reapplyPenalties, type AutomatchAsk, type AutomatchGroup, type Band } from "../flow/automatch.ts";
 import { applySizeGate, type FlexConfirm, type SizeHold } from "../flow/size-gate.ts";
 import { heldForReview } from "../flow/review-holds.ts";
-import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
+import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmReadiness, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
 import { isListingHolderAsk, isOurAgentAsk } from "../flow/demand-identity.ts";
@@ -158,15 +158,26 @@ export async function loadAutomatch(o: AutomatchOpts = {}): Promise<AutomatchRes
   return (await automatchRun(o)).result;
 }
 
-/** The matching, with the CRM's agents too (the leads need them to tell whose listing is whose). Read only. */
-export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: AutomatchResult; agents: SeamAgent[]; listings: Listing[]; demand: SearchRow[] }> {
+/**
+ * The matching, with the CRM's agents too (the leads need them to tell whose listing is whose). Read only.
+ * `crm`: whether this run read the CRM completely. When it didn't, the alerts send nothing (automatch-alert.ts); `missing` names what wasn't read.
+ */
+export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: AutomatchResult; agents: SeamAgent[]; listings: Listing[]; demand: SearchRow[]; crm: CrmReadiness }> {
   const env = o.env ?? runtimeEnv();
   const root = o.root ?? periskopeRoot(env);
   const seam = o.seam ?? crmSeamFromEnv(env, o.fetcher);
+  let agentsRejected = false;
   const [crm, agents] = await Promise.all([
     seam.listings().catch((): CrmListingsState => ({ status: "not-connected", text: CRM_UNREACHABLE_TEXT })),
-    seam.agents().catch((): SeamAgent[] => []),
+    seam.agents().catch((): SeamAgent[] => {
+      agentsRejected = true;
+      return [];
+    }),
   ]);
+  // Read after listings() and agents(): the seam says whether those reads were complete (no readiness: complete).
+  const ready = seam.readiness?.() ?? { complete: true, missing: [] };
+  const missing = [...new Set([...(agentsRejected ? ["agents"] : []), ...ready.missing])];
+  const readiness: CrmReadiness = { complete: ready.complete && !agentsRejected, missing };
   const { demand, taught, areaTaught } = withSearchStore(root, (store) => ({ demand: store.allRows("demand"), taught: store.knownTerms(), areaTaught: store.taughtAreas() }));
   const usable = demand.filter((d) => d.status !== "ignored" && d.status !== "parked");
   const byId = new Map<string, SearchRow>(usable.map((d) => [d.id, d]));
@@ -175,7 +186,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
     return a ? [a] : [];
   });
   const none = { strong: { before: 0, after: 0 }, fair: { before: 0, after: 0 } };
-  if (crm.status !== "ok") return { result: { demand: usable.length, asks: asks.length, listings: 0, crmText: crm.text, strong: 0, fair: 0, dedupe: none, pairs: [] }, agents, listings: [], demand };
+  if (crm.status !== "ok") return { result: { demand: usable.length, asks: asks.length, listings: 0, crmText: crm.text, strong: 0, fair: 0, dedupe: none, pairs: [] }, agents, listings: [], demand, crm: readiness };
 
   const active = crm.listings.filter((l) => l.status === "active" && !listingTitleUnavailable(l.title));
   const areas = o.areas ?? areasOf(root, env, o.fetcher, taught);
@@ -218,7 +229,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const groups = foldSameSenderPairs(others, hasMark).map((g) => (g.foldedAskIds.some((id) => reviewAsks.has(id)) ? { ...g, sizeHold: REVIEW_HOLD } : g));
   const dedupe = dedupeCounts(others, hasMark);
   const pairs = groups.filter((p) => p.score >= FAIR).map((p) => rowOf(p, byId, names, agents));
-  return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents, listings: crm.listings, demand };
+  return { result: { demand: usable.length, asks: asks.length, listings: active.length, crmText: null, strong: dedupe.strong.after, fair: dedupe.fair.after, dedupe, pairs }, agents, listings: crm.listings, demand, crm: readiness };
 }
 
 /** The area resolver, kept for ten minutes as the intake keeps its own (periskope-intake.ts oursAreas), so a page load doesn't look the same areas up again. */

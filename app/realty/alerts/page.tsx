@@ -38,6 +38,11 @@ export default async function AutoMatchAlertPage({ searchParams }: { searchParam
         </div>
       ) : (
         <>
+          {loaded.crmIncomplete ? (
+            <div className="mt-4">
+              <Notice tone="warn">{loaded.message}</Notice>
+            </div>
+          ) : null}
           <p className="rt-muted mt-4 text-sm" data-tour="alerts-summary">
             {loaded.alerts.length} match{loaded.alerts.length === 1 ? "" : "es"} · would send {loaded.plan.send.length} ·
             hold {loaded.plan.suppress.length} as the baseline · already recorded {loaded.plan.skip.length}. On flip,{" "}

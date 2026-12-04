@@ -24,11 +24,16 @@ export type CrmListingsState = { status: "not-connected"; text: string } | { sta
 /** An agent as the desk needs one. email is lower-cased; phone is normalized (+1868…) or null when the CRM has none. */
 export type SeamAgent = { id: number; name?: string | null; email: string | null; phone: string | null };
 
+/** Whether the last listings() and agents() reads were complete. `missing` names what wasn't read: table names, or "places". */
+export type CrmReadiness = { complete: boolean; missing: string[] };
+
 export interface CrmSeam {
   readonly connected: boolean;
   listings(): Promise<CrmListingsState>;
   /** 1on1's agents. Empty when the CRM isn't connected or can't be reached. */
   agents(): Promise<SeamAgent[]>;
+  /** Optional. Answered after listings() and agents() have been called. Absent (test fakes, NOT_CONNECTED) counts as complete. */
+  readiness?(): CrmReadiness;
 }
 
 export const NOT_CONNECTED: CrmSeam = {
@@ -47,7 +52,11 @@ export function seamAgent(a: { id: number; name?: string | null; email: string |
 }
 
 /** The seam over a read-only CrmSource (LiveCrmSource in production). Fails closed. */
-export function liveCrmSeam(source: Pick<CrmSource, "listings" | "agents"> & { placeDirectory?: () => Promise<PlaceDirectory | null> }): CrmSeam {
+export function liveCrmSeam(
+  source: Pick<CrmSource, "listings" | "agents"> & { placeDirectory?: () => Promise<PlaceDirectory | null>; readHealth?: () => CrmReadiness },
+): CrmSeam {
+  // Whether agents() threw on its last call: its empty list then means "not read", not "no agents".
+  let agentsFailed = false;
   return {
     connected: true,
     async listings() {
@@ -61,10 +70,18 @@ export function liveCrmSeam(source: Pick<CrmSource, "listings" | "agents"> & { p
     },
     async agents() {
       try {
-        return (await source.agents()).map(seamAgent);
+        const agents = (await source.agents()).map(seamAgent);
+        agentsFailed = false;
+        return agents;
       } catch {
+        agentsFailed = true;
         return [];
       }
+    },
+    readiness() {
+      const health = source.readHealth?.() ?? { complete: true, missing: [] };
+      const missing = [...new Set([...(agentsFailed ? ["agents"] : []), ...health.missing])];
+      return { complete: health.complete && !agentsFailed, missing };
     },
   };
 }
