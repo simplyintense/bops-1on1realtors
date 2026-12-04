@@ -82,6 +82,8 @@ export type AutomatchRow = {
     fingerprint: string;
     /** The area is a pending place guess: the page must not present it as a parsed fact. */
     areaGuess?: boolean;
+    /** Staff-only: the listing's stored size is the smallest unit or lot. Never shown in an agent email. */
+    sizeIsFrom?: true;
   };
   /** The listing's match key (match-status.ts listingKey), the same rule a live match's listing uses. */
   listingKey: string;
@@ -285,6 +287,7 @@ function rowOf(p: AutomatchGroup, byId: ReadonlyMap<string, SearchRow>, names: M
       agentName: holder == null ? null : (names.get(holder) ?? `agent #${holder}`),
       agentId: holder,
       fingerprint: listingFingerprint(p.listing),
+      ...(p.listing.sizeIsFrom ? { sizeIsFrom: true as const } : {}),
     },
     listingKey: ourListingKey(p.listing),
     ...(p.sizeHold ? { sizeHold: p.sizeHold } : {}),

@@ -415,9 +415,10 @@ test("a CRM without size_basis falls back to the lot tier and still returns ever
     assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
     assert.ok(listings.every((l) => l.sizeBasis === null || l.sizeBasis === undefined));
     const selects = propertySelects(calls);
-    assert.equal(selects.length, 2, "the new columns are refused once, then the lot tier is read");
-    assert.ok(selects[0].includes("size_basis") && selects[0].includes("lot_size_value"));
-    assert.ok(!selects[1].includes("size_basis") && selects[1].includes("lot_size_value"));
+    assert.equal(selects.length, 3, "size_is_from and size_basis tiers are refused, then the lot tier is read");
+    assert.ok(selects[0].includes("size_is_from") && selects[0].includes("size_basis") && selects[0].includes("lot_size_value"));
+    assert.ok(!selects[1].includes("size_is_from") && selects[1].includes("size_basis") && selects[1].includes("lot_size_value"));
+    assert.ok(!selects[2].includes("size_basis") && selects[2].includes("lot_size_value"));
     assertReadOnly(calls);
   } finally {
     restore();
@@ -431,8 +432,8 @@ test("a CRM without size_basis or the lot columns falls back to the plain list a
     const listings = await (crmSourceFromEnv(ENV, fetcher)).listings();
     assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
     const selects = propertySelects(calls);
-    assert.equal(selects.length, 3);
-    assert.ok(!selects[2].includes("lot_size_value") && !selects[2].includes("size_basis"), "the plain list last");
+    assert.equal(selects.length, 4);
+    assert.ok(!selects[3].includes("lot_size_value") && !selects[3].includes("size_basis") && !selects[3].includes("size_is_from"), "the plain list last");
     assertReadOnly(calls);
   } finally {
     restore();
@@ -464,15 +465,82 @@ test("a refused column tier is not tried again within 10 minutes, and is tried a
     const src = new LiveCrmSource(new Crm(crmEnv(ENV)!, fetcher), { now: () => t });
     await src.listings();
     const withNew = () => propertySelects(calls).filter((s) => s.includes("size_basis")).length;
-    assert.equal(withNew(), 1, "tried once, refused");
+    assert.equal(withNew(), 2, "size_is_from and size_basis tiers both include size_basis, both refused once");
     t = 599_000;
     // Past the bundle's 30-second cache, but inside the retry wait: the new columns are not asked for again.
     assert.equal((await src.listings()).length, 3);
-    assert.equal(withNew(), 1, "not within 10 minutes");
+    assert.equal(withNew(), 2, "not within 10 minutes");
     // Well past 10 minutes (and past the bundle's cache, which was filled at the last read).
     t = 1_230_000;
     assert.equal((await src.listings()).length, 3);
-    assert.equal(withNew(), 2, "tried again after 10 minutes");
+    assert.equal(withNew(), 4, "both richer tiers tried again after 10 minutes");
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+test("a CRM without size_is_from falls back to the size_basis tier and still returns every listing, with sizeIsFrom false and sizeBasis kept", async () => {
+  const restore = offline();
+  try {
+    const tables = {
+      ...TABLES,
+      properties: TABLES.properties.map((p) => ({ ...p, size_basis: "floor" })),
+    };
+    const { fetcher, calls } = fakeCrm({ tables, refuseColumns: ["size_is_from"] });
+    const listings = await (crmSourceFromEnv(ENV, fetcher)).listings();
+    assert.deepEqual(listings.map((l) => l.id), ["101", "102", "103"]);
+    assert.ok(listings.every((l) => l.sizeIsFrom === false));
+    assert.ok(listings.every((l) => l.sizeBasis === "floor"));
+    const selects = propertySelects(calls);
+    assert.equal(selects.length, 2, "size_is_from is refused once, then size_basis is read");
+    assert.ok(selects[0].includes("size_is_from") && selects[0].includes("size_basis"));
+    assert.ok(!selects[1].includes("size_is_from") && selects[1].includes("size_basis") && selects[1].includes("lot_size_value"));
+    assertReadOnly(calls);
+  } finally {
+    restore();
+  }
+});
+
+test("a CRM with size_is_from true marks the listing; false, missing or any other value is false", async () => {
+  const restore = offline();
+  try {
+    const tables = {
+      ...TABLES,
+      properties: TABLES.properties.map((p) => ({ ...p, size_is_from: { 101: true, 102: false, 103: "yes" }[p.id as number] })),
+    };
+    const { fetcher } = fakeCrm({ tables });
+    const listings = await (crmSourceFromEnv(ENV, fetcher)).listings();
+    assert.deepEqual(listings.map((l) => [l.id, l.sizeIsFrom]), [["101", true], ["102", false], ["103", false]]);
+    const noColumn = await (crmSourceFromEnv(ENV, fakeCrm().fetcher)).listings();
+    assert.ok(noColumn.every((l) => l.sizeIsFrom === false));
+  } finally {
+    restore();
+  }
+});
+
+test("a refused size_is_from tier is not tried again within 10 minutes, and is tried again after, without losing size_basis", async () => {
+  const restore = offline();
+  try {
+    let t = 0;
+    const tables = {
+      ...TABLES,
+      properties: TABLES.properties.map((p) => ({ ...p, size_basis: "floor" })),
+    };
+    const { fetcher, calls } = fakeCrm({ tables, refuseColumns: ["size_is_from"] });
+    const src = new LiveCrmSource(new Crm(crmEnv(ENV)!, fetcher), { now: () => t });
+    const first = await src.listings();
+    assert.ok(first.every((l) => l.sizeBasis === "floor" && l.sizeIsFrom === false));
+    const withFrom = () => propertySelects(calls).filter((s) => s.includes("size_is_from")).length;
+    assert.equal(withFrom(), 1, "tried once, refused");
+    t = 599_000;
+    assert.equal((await src.listings()).length, 3);
+    assert.equal(withFrom(), 1, "not within 10 minutes");
+    t = 1_230_000;
+    const later = await src.listings();
+    assert.equal(later.length, 3);
+    assert.ok(later.every((l) => l.sizeBasis === "floor" && l.sizeIsFrom === false));
+    assert.equal(withFrom(), 2, "tried again after 10 minutes");
     assertReadOnly(calls);
   } finally {
     restore();

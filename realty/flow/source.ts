@@ -40,6 +40,11 @@ export type Listing = {
    * default, until someone marks it). Null or missing: not marked, so the text is read as it always was (size-gate.ts).
    */
   sizeBasis?: "floor" | "land" | "unclear" | null;
+  /**
+   * The stored size is the smallest unit or lot (CRM size_is_from). True: a larger ask still fits (size-gate.ts). Missing or false:
+   * the figure is exact, as before.
+   */
+  sizeIsFrom?: boolean;
   lotSize?: string | number | null;
   /**
    * The lot in canonical sq ft, for matching a request's lot size: the CRM's lot_size_value and lot_size_unit when set, else the old

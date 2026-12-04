@@ -78,6 +78,11 @@ export const SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL: number | null = 50;
  * exactly as before. A number: the pair is kept with that many points off and a note, instead of dropped. Staff-tunable.
  */
 export const SIZE_OUT_PENALTY: number | null = null;
+/**
+ * Staff-only wording on the Desk card when the listing's size is the smallest unit or lot (sizeIsFrom). Never used in an agent
+ * email or text.
+ */
+export const SIZE_IS_FROM_NOTE = "size is the smallest unit";
 
 /**
  * A held pair's hold, covering the size check and the kind-of-space check (the field is still named sizeHold): "flex" (the agent
@@ -140,13 +145,15 @@ export function listingFloorSqft(l: Pick<Listing, "squareFeet" | "sizeBasis">): 
 /**
  * Where a figure sits against what was asked. "fits" at or above 95% of the least asked (or any size up to the cap, when there is no
  * least: "up to X"); "flex" from 75% up to 95%; "under" below 75%; "over" past the cap (a stated maximum plus 25%, or a single figure
- * plus 50%). The cap is checked first, so an oversized figure is "over" even when it is also above the least. Pure.
+ * plus 50%). The cap is checked first, so an oversized figure is "over" even when it is also above the least. When `from` is true
+ * (the listing's size is the smallest unit or lot): a figure below the least is still "fits", never "flex" or "under"; "over" is
+ * unchanged, so a smallest size past the cap still drops it. Pure.
  */
-export function sizeBand(have: number, asked: Size): "fits" | "flex" | "under" | "over" {
+export function sizeBand(have: number, asked: Size, from = false): "fits" | "flex" | "under" | "over" {
   const lo = asked.min;
   const cap = asked.max != null ? asked.max * (1 + SIZE_OVER_RANGE) : (lo ?? 0) * (1 + SIZE_OVER_SINGLE);
   if (have > cap) return "over";
-  if (lo == null) return "fits";
+  if (from || lo == null) return "fits";
   if (have >= lo * (1 - SIZE_ABOUT)) return "fits";
   if (have >= lo * (1 - SIZE_FLEX)) return "flex";
   return "under";
@@ -156,12 +163,12 @@ export function sizeBand(have: number, asked: Size): "fits" | "flex" | "under" |
  * The band for one dimension (floor or lot), as a gate verdict. `word` is "floor area" or "lot" in the wording; `have` is the
  * listing's figure, and `asked` the ask's size. Pure.
  */
-function bandGate(have: number, asked: Size, word: "floor area" | "lot"): SizeGate {
+function bandGate(have: number, asked: Size, word: "floor area" | "lot", from = false): SizeGate {
   // A floor area is always in sq ft; a lot may read in acres (sizeLabel).
   const label = word === "lot" ? sizeLabel : sqftLabel;
   const X = label(have);
   const Y = askedSizeLabel(asked, label);
-  const band = sizeBand(have, asked);
+  const band = sizeBand(have, asked, from);
   if (band === "fits") return { verdict: "fits", text: `${X} ${word} fits the ${Y} asked` };
   if (band === "flex") {
     const pct = Math.round((((asked.min as number) - have) / (asked.min as number)) * 100);
@@ -200,13 +207,13 @@ function floorGate(asked: Size, l: Listing): SizeGate {
   if (l.sizeBasis !== "floor" && commercialOrLand && lot != null && Math.abs(floor - lot) <= 0.01 * lot) {
     return { verdict: "unknown", text: unknownText(`floor area unclear (same figure as the land, ${sqftLabel(floor)})`) };
   }
-  return bandGate(floor, asked, "floor area");
+  return bandGate(floor, asked, "floor area", l.sizeIsFrom === true);
 }
 
 /** The lot dimension: "unknown" (scored lower, not held) when the listing gives no lot size, else the band. */
 function lotGate(asked: Size, l: Listing): SizeGate {
   if (l.lotSqft == null || !(l.lotSqft > 0)) return { verdict: "unknown", text: unknownText("lot size not listed") };
-  return bandGate(l.lotSqft, asked, "lot");
+  return bandGate(l.lotSqft, asked, "lot", l.sizeIsFrom === true);
 }
 
 /**
@@ -390,13 +397,15 @@ export function knownSizeFigure(s: Size | null | undefined): number | null {
  * A stored size against the asked bounds (sq ft): no bound asked is "fits"; a size with no known figure is "unconfirmed"; a known
  * figure below the min or above the max is "out"; otherwise "fits". Pure.
  */
-export function sizeFilterVerdict(have: Size | null | undefined, asked: { min?: number | null; max?: number | null }): SizeFilterVerdict {
+export function sizeFilterVerdict(have: Size | null | undefined, asked: { min?: number | null; max?: number | null }, from = false): SizeFilterVerdict {
   const lo = asked.min ?? null;
   const hi = asked.max ?? null;
   if (lo == null && hi == null) return "fits";
   const figure = knownSizeFigure(have);
   if (figure == null) return "unconfirmed";
-  if ((lo != null && figure < lo) || (hi != null && figure > hi)) return "out";
+  // A "from" size is a minimum available: a typed minimum never excludes it. A typed maximum below the smallest figure still does.
+  if (hi != null && figure > hi) return "out";
+  if (!from && lo != null && figure < lo) return "out";
   return "fits";
 }
 
@@ -406,18 +415,19 @@ export function sizeFilterVerdict(have: Size | null | undefined, asked: { min?: 
  * "unconfirmed" makes it "unconfirmed"; else "fits". With no size filter set, "fits". Pure.
  */
 export function searchSizeFilterVerdict(
-  row: { floorSqftMin?: number | null; floorSqftMax?: number | null; lotSqftMin?: number | null; lotSqftMax?: number | null },
+  row: { floorSqftMin?: number | null; floorSqftMax?: number | null; lotSqftMin?: number | null; lotSqftMax?: number | null; sizeIsFrom?: boolean | null },
   filters: { minSquareFeet?: number | null; maxSquareFeet?: number | null; minLotSize?: number | null; maxLotSize?: number | null; lotSizeUnit?: "acres" | "sq_ft" | null },
 ): SizeFilterVerdict {
+  const from = row.sizeIsFrom === true;
   const verdicts: SizeFilterVerdict[] = [];
   if (filters.minSquareFeet != null || filters.maxSquareFeet != null) {
-    verdicts.push(sizeFilterVerdict({ min: row.floorSqftMin ?? null, max: row.floorSqftMax ?? null }, { min: filters.minSquareFeet, max: filters.maxSquareFeet }));
+    verdicts.push(sizeFilterVerdict({ min: row.floorSqftMin ?? null, max: row.floorSqftMax ?? null }, { min: filters.minSquareFeet, max: filters.maxSquareFeet }, from));
   }
   if (filters.minLotSize != null || filters.maxLotSize != null) {
     const factor = filters.lotSizeUnit === "acres" ? SQFT_PER_ACRE : 1;
     const bound = (n: number | null | undefined) => (n == null ? null : Math.round(n * factor));
     verdicts.push(
-      sizeFilterVerdict({ min: row.lotSqftMin ?? null, max: row.lotSqftMax ?? null }, { min: bound(filters.minLotSize), max: bound(filters.maxLotSize) }),
+      sizeFilterVerdict({ min: row.lotSqftMin ?? null, max: row.lotSqftMax ?? null }, { min: bound(filters.minLotSize), max: bound(filters.maxLotSize) }, from),
     );
   }
   if (verdicts.includes("out")) return "out";

@@ -54,10 +54,23 @@ const LOT_COLS = "lot_size_value,lot_size_unit";
  * live CRM, so it is read only when the CRM has it). See readProperties.
  */
 export const PROPERTY_SIZE_COLUMNS = ["size_basis"];
+/**
+ * Whether the stored size is the smallest unit or lot (CRM size_is_from; Builder adding the column). A CRM without it refuses the
+ * richest tier, so the properties are read again without it (see readProperties): sizeIsFrom is then false.
+ */
+export const PROPERTY_SIZE_FROM_COLUMN = "size_is_from";
 /** A refused column tier is tried again this long after the CRM refused it. */
 const COLUMN_RETRY_MS = 10 * 60_000;
-/** The properties' column tiers, richest first: all the new columns, then the lot columns alone, then the plain list (always last). */
-const PROPERTY_TIERS = [`${PROPERTY_COLS},${LOT_COLS},${PROPERTY_SIZE_COLUMNS.join(",")}`, `${PROPERTY_COLS},${LOT_COLS}`, PROPERTY_COLS];
+/**
+ * The properties' column tiers, richest first: size_is_from with size_basis and the lot columns, then size_basis and the lot
+ * columns, then the lot columns alone, then the plain list (always last). A missing new column never drops the listings.
+ */
+const PROPERTY_TIERS = [
+  `${PROPERTY_COLS},${LOT_COLS},${PROPERTY_SIZE_COLUMNS.join(",")},${PROPERTY_SIZE_FROM_COLUMN}`,
+  `${PROPERTY_COLS},${LOT_COLS},${PROPERTY_SIZE_COLUMNS.join(",")}`,
+  `${PROPERTY_COLS},${LOT_COLS}`,
+  PROPERTY_COLS,
+];
 
 /** The owner's public site (simplyintense/realtyf1on1inalsite, PUBLIC_SITE_ORIGIN). */
 export const PUBLIC_SITE_ORIGIN = "https://1on1realtors.com";
@@ -406,6 +419,7 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
     fees: hoa === null && taxes === null ? null : (hoa ?? 0) + (taxes ?? 0),
     squareFeet: measure(r.square_feet),
     sizeBasis: sizeBasisOf(r.size_basis),
+    sizeIsFrom: sizeIsFromOf(r.size_is_from),
     lotSize: measure(r.lot_size),
     lotSqft: lotSqftOfListing(r),
     amenities: amenities.length ? amenities : null,
@@ -478,6 +492,11 @@ function numOrNull(v: unknown): number | null {
 /** The CRM's size_basis as the listing's marker: "floor", "land" or "unclear"; anything else (or no column) is null, not marked. */
 function sizeBasisOf(v: unknown): Listing["sizeBasis"] {
   return v === "floor" || v === "land" || v === "unclear" ? v : null;
+}
+
+/** The CRM's size_is_from: only an explicit true counts; missing, false, or any other value is false. */
+function sizeIsFromOf(v: unknown): boolean {
+  return v === true;
 }
 
 function measure(v: unknown): string | number | null {
