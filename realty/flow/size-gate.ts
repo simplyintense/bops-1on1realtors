@@ -14,9 +14,9 @@
  * An unknown or unclear size (no floor area listed, only the land area, an unclear marker, a range, a dotted thousands figure, a lot not
  * listed) is never held: an otherwise good match is not oppressed by a missing figure. Its sentence starts "Size unconfirmed". It takes
  * SIZE_UNKNOWN_PENALTY points off a residential pair, which never drops it below FAIR (applySizeUnknownPenalty). A land or commercial pair
- * (landOrCommercialPair) takes SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, with no floor, so it can drop below FAIR. The penalty is kept on the
- * pair's penalty so the feedback can't put it back, and the pair is noted on the row (`sizeUnknown`). Only a STRONG pair is emailed
- * with an unconfirmed size (sizeUnconfirmedMayBeEmailed).
+ * (landOrCommercialPair) takes SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, also floored at FAIR (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so it is
+ * never dropped from the list because of a missing size. The penalty is kept on the pair's penalty so the feedback can't put it back, and
+ * the pair is noted on the row (`sizeUnknown`). Only a STRONG pair is emailed with an unconfirmed size (sizeUnconfirmedMayBeEmailed).
  *
  * A flexible hold can be cleared by the agent's confirm (`flexConfirmed`: the client said they can go smaller), so that pair is sent
  * with a note. A confirm never clears a "use" hold (the kind of space, space-use.ts), and never brings back an out pair. The kind-of-space
@@ -63,15 +63,16 @@ export const SIZE_OVER_SINGLE = 0.5;
  */
 export const SIZE_UNKNOWN_PENALTY = 5;
 /**
- * The same penalty for a land or commercial pair (landOrCommercialPair), where the size is the point of the search. It has no floor:
- * the pair can drop below FAIR because of it.
+ * The same penalty for a land or commercial pair (landOrCommercialPair), where the size is the point of the search. Floored at FAIR
+ * (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so a missing size never drops the pair off the list.
  */
 export const SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL = 15;
 /**
- * The lowest score the land and commercial penalty may take a pair to, when it started at or above it. null (the CRM contract): no floor,
- * so the pair can drop a tier and, below FAIR, out of the list (the list shows FAIR and up). Set to FAIR to keep such a pair listed.
+ * The lowest score the land and commercial penalty may take a pair to, when it started at or above it. 50 is FAIR: the pair stays listed.
+ * A strong match can fall to FAIR, but no lower because of this penalty. The value is a literal (not FAIR) so this file can load without
+ * waiting on automatch.ts, which imports it. Set to null only if a drop below FAIR (and off the list) is wanted.
  */
-export const SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL: number | null = null;
+export const SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL: number | null = 50;
 /**
  * A KNOWN size clearly out of range (under 75% of the least asked, or far over the most: the "out" band). null: the pair is dropped,
  * exactly as before. A number: the pair is kept with that many points off and a note, instead of dropped. Staff-tunable.
@@ -229,9 +230,10 @@ function penalised<T extends AutomatchPair>(p: T, points: number, text: string):
 }
 
 /**
- * The score after an unknown size's penalty. For a residential pair (`fairFloor` = FAIR): a score at or above FAIR drops by `points`
- * but never below FAIR because of it (so a strong match can fall to FAIR, and no lower); a score under FAIR drops by `points`, never
- * below 0. For a land or commercial pair (`fairFloor` null): no floor, never below 0. Never below 0 in any case. Pure.
+ * The score after an unknown size's penalty. When `fairFloor` is set (FAIR for residential, and for land or commercial:
+ * SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL): a score at or above the floor drops by `points` but never below the floor because of it (so a
+ * strong match can fall to FAIR, and no lower); a score under the floor drops by `points`, never below 0. When `fairFloor` is null there
+ * is no floor, never below 0. Never below 0 in any case. Pure.
  */
 export function applySizeUnknownPenalty(score: number, points: number, fairFloor: number | null): number {
   const after = score - points;
@@ -251,7 +253,7 @@ export function sizeUnconfirmedMayBeEmailed(band: "strong" | "fair" | null): boo
 const LAND_COMMERCIAL_WORDS = /\b(warehouses?|offices?|retail|shops?|showrooms?|venues?|commercial)\b/i;
 
 /**
- * Whether the pair is after land or commercial space, so an unknown size costs SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL (with no floor). It
+ * Whether the pair is after land or commercial space, so an unknown size costs SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL (floored at FAIR). It
  * is when the ask seeks land or commercial: its category is land or commercial (categoryOfRequest); or it names a warehouse or an office
  * (askSpaceUse); or it asks for a lot size only; or its type or text names a warehouse, office, retail, shop, showroom, venue or
  * commercial. Or when the LISTING is land or commercial (categoryOfListing), whatever the ask. Pure.
@@ -267,8 +269,8 @@ export function landOrCommercialPair(ask: Pick<AutomatchAsk, "type" | "beds" | "
 }
 
 /**
- * The penalty an unknown size costs this pair: the land or commercial one (no floor) for landOrCommercialPair, else the residential one
- * (floored at FAIR). Pure.
+ * The penalty an unknown size costs this pair: the land or commercial one (floored at SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, FAIR) for
+ * landOrCommercialPair, else the residential one (floored at FAIR). Pure.
  */
 export function sizeUnknownPenaltyOf(ask: Pick<AutomatchAsk, "type" | "beds" | "text" | "floor" | "lot">, listing: Listing): { points: number; floor: number | null } {
   return landOrCommercialPair(ask, listing) ? { points: SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, floor: SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL } : { points: SIZE_UNKNOWN_PENALTY, floor: FAIR };

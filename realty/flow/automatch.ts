@@ -56,7 +56,7 @@ import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeH
  * with no floor area or lot size listed, or only its land area, or an unclear one (a range, or a dotted figure like "10.000"), is not
  * held: it is still matched, its note starts "Size unconfirmed", and it takes a penalty. A residential pair loses SIZE_UNKNOWN_PENALTY,
  * but never drops below FAIR because of it (a strong match can fall to FAIR). A land or commercial pair (landOrCommercialPair) loses
- * SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL with no floor, so it can drop below FAIR. The penalty is kept on `penalty.sizeUnknown` so the
+ * SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, also floored at FAIR (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so it is never dropped from the list because of a missing size. The penalty is kept on `penalty.sizeUnknown` so the
  * feedback can't put it back, and the pair is noted on the row (`sizeUnknown`). Once the agent confirms flexibility the held pair is sent
  * with a note (`sizeFlex`). A commercial ask for a warehouse or an office is also checked against the kind of space listed (space-use.ts): the
  * other kind is dropped, and a listing that shows no kind is held for the agent to check; a use hold takes no size penalty.
@@ -147,7 +147,7 @@ export type ScoreParts = { price: number; area: number; beds: number; saleRent: 
  * `penalty` is what was taken off after the parts and the cap that came with it, so reapplyPenalties can put them back after the agents'
  * feedback rescored a pair from its parts. `points` are the furnishing and kind points (scorePair) and, for a size the gate reads as too
  * far out with SIZE_OUT_PENALTY set, that many more. `sizeUnknown` is an unconfirmed size's penalty (applySizeGate): its points and its
- * floor (FAIR for a residential pair, null for land or commercial), applied after the parts and before the cap. The cap is furnishing,
+ * floor (FAIR for a residential pair, and FAIR for land or commercial: SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), applied after the parts and before the cap. The cap is furnishing,
  * or a region-only ask's REGION_ONLY_SCORE_CAP (a region-only pair can have points 0 here). Absent when there was none.
  */
 export type Scored = { score: number; reason: string; parts: ScoreParts; penalty?: { points: number; cap: number | null; sizeUnknown?: { points: number; floor: number | null } } };

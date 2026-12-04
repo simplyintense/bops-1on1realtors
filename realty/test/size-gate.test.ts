@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askOf, bandOf, FAIR, reapplyPenalties, totalScore, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, emailable, type FlexConfirm, holdLabel, landOrCommercialPair, listingFloorSqft, sizeBand, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
+import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, emailable, type FlexConfirm, holdLabel, landOrCommercialPair, listingFloorSqft, sizeBand, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -576,21 +576,24 @@ test("sizeUnconfirmedMayBeEmailed: only a STRONG pair with an unconfirmed size m
   assert.equal(sizeUnconfirmedMayBeEmailed(null), false);
 });
 
-test("applySizeUnknownPenalty: a residential penalty never drops a match below FAIR; a land or commercial one (no floor) can; never below 0", () => {
+test("applySizeUnknownPenalty: a residential or land/commercial penalty never drops a match below FAIR; never below 0", () => {
   assert.equal(applySizeUnknownPenalty(78, 5, FAIR), 73, "strong 78 becomes fair 73");
   assert.equal(applySizeUnknownPenalty(75, 5, FAIR), 70, "the strong line less 5 is fair");
   assert.equal(applySizeUnknownPenalty(53, 5, FAIR), 50, "53 less 5 is 48, floored at FAIR 50");
   assert.equal(applySizeUnknownPenalty(52, 5, FAIR), 50, "52 stays at or above 50 (floored)");
   assert.equal(applySizeUnknownPenalty(50, 5, FAIR), 50, "exactly FAIR stays FAIR");
   assert.equal(applySizeUnknownPenalty(49, 5, FAIR), 44, "below FAIR: plain, 49 becomes 44");
-  assert.equal(applySizeUnknownPenalty(60, 15, null), 45, "land or commercial: no floor, 60 becomes 45");
-  assert.equal(applySizeUnknownPenalty(40, 15, null), 25, "land or commercial below FAIR is plain");
-  assert.equal(applySizeUnknownPenalty(10, 15, null), 0, "never below 0");
+  assert.equal(applySizeUnknownPenalty(60, 15, FAIR), 50, "land or commercial 60 less 15 is 45, floored at FAIR 50");
+  assert.equal(applySizeUnknownPenalty(60, 15, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), 50, "the live land/commercial floor is FAIR");
+  assert.equal(SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, FAIR, "the constant is FAIR, so a missing size never drops a land/commercial match off the list");
+  assert.equal(applySizeUnknownPenalty(40, 15, FAIR), 25, "already below FAIR: plain");
+  assert.equal(applySizeUnknownPenalty(10, 15, FAIR), 0, "never below 0");
   assert.equal(applySizeUnknownPenalty(3, 5, FAIR), 0, "never below 0 under FAIR");
-  assert.equal(applySizeUnknownPenalty(12, 15, FAIR), 0, "never below 0, with a floor");
+  // The function still honours a null floor (unused in production).
+  assert.equal(applySizeUnknownPenalty(60, 15, null), 45, "a null floor would drop 60 to 45");
 });
 
-test("the penalty on a pair: a strong 78 residential pair with an unknown size is 73 (fair); a 52 is 50; a 49 is 44; a land 60 is 45; never below 0", () => {
+test("the penalty on a pair: a strong 78 residential pair with an unknown size is 73 (fair); a 52 is 50; a 49 is 44; a land 60 is 50 (floored); never below 0", () => {
   const base = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "floor-check" }));
   const at = (score: number) => applySizeGate([{ ...base, score }])[0];
   assert.equal(at(78).score, 73, "strong to fair");
@@ -599,11 +602,11 @@ test("the penalty on a pair: a strong 78 residential pair with an unknown size i
   assert.equal(at(49).score, 44, "below FAIR: plain");
   const landPair = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), LAND({ id: "land-check", lotSqft: null }));
   const landAt = (score: number) => applySizeGate([{ ...landPair, score }])[0];
-  assert.equal(landAt(60).score, 45, "land or commercial: no floor");
-  assert.equal(landAt(10).score, 0, "never below 0");
+  assert.equal(landAt(60).score, 50, "land or commercial: 60 less 15 is 45, floored at FAIR so it stays listed");
+  assert.equal(landAt(10).score, 0, "already below FAIR: never below 0");
   assert.equal(landAt(60).sizeUnknown?.points, 15);
   assert.equal(at(78).penalty?.sizeUnknown?.floor, FAIR, "the residential floor is on the penalty");
-  assert.equal(landAt(60).penalty?.sizeUnknown?.floor, null, "no floor on the land penalty");
+  assert.equal(landAt(60).penalty?.sizeUnknown?.floor, FAIR, "the land/commercial floor is also FAIR");
   assert.equal(at(78).penalty?.points, 0, "the size points are kept apart from the furnishing and kind points");
 });
 
@@ -616,16 +619,18 @@ test("reapplyPenalties after a feedback rescore gives the same result the gate g
   const rescored = { ...sent, parts, score: total };
   const [kept] = reapplyPenalties([rescored]);
   assert.equal(kept.score, applySizeUnknownPenalty(total, 5, FAIR), "the residential penalty, floored at FAIR, is back on");
-  assert.ok(kept.score >= Math.min(total, FAIR), "never below FAIR because of the penalty alone");
+  if (total >= FAIR) assert.ok(kept.score >= FAIR, "never below FAIR because of the penalty alone when it started at or above FAIR");
   // The same pair, with no change, reapplies to the gate's own score.
   const [again] = reapplyPenalties([sent]);
   assert.equal(again.score, sent.score, "an unchanged pair keeps its gate score");
-  // A land pair: no floor, so the reapplied score can fall below FAIR, as the gate's did.
+  // A land pair: also floored at FAIR, so the reapplied score stays listed when it started at or above FAIR.
   const land = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), LAND({ id: "fb-land", lotSqft: null }));
   const [landSent] = applySizeGate([{ ...land, score: 60 }]);
   const landParts = { ...landSent.parts, area: 0 };
-  const [landKept] = reapplyPenalties([{ ...landSent, parts: landParts, score: totalScore(landParts) }]);
-  assert.equal(landKept.score, Math.max(0, totalScore(landParts) - 15), "the land penalty (no floor) is back on");
+  const landTotal = totalScore(landParts);
+  const [landKept] = reapplyPenalties([{ ...landSent, parts: landParts, score: landTotal }]);
+  assert.equal(landKept.score, applySizeUnknownPenalty(landTotal, 15, FAIR), "the land penalty, floored at FAIR, is back on");
+  if (landTotal >= FAIR) assert.ok(landKept.score >= FAIR, "a land match that started at or above FAIR stays listed");
 });
 
 test("every unconfirmed size's sentence starts with \"Size unconfirmed\" (floor, land only, lot, unclear, range, dotted, same figure)", () => {

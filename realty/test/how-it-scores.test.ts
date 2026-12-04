@@ -61,6 +61,8 @@ test("the square footage copy: an unknown size is still matched with the live pe
   assert.ok(line.includes("is still matched"), "an unknown size is not held");
   assert.ok(line.includes("left out"), "a known far-out size is left out (SIZE_OUT_PENALTY is null)");
   assert.ok(line.includes("held until the agent confirms"), "a little under is held until confirmed");
+  assert.ok(line.includes("also never dropping a match below Fair, so it stays listed"), "a land or commercial unknown size is floored at Fair, never dropped");
+  assert.doesNotMatch(line, /with no floor, so that match can drop below Fair/, "the land/commercial penalty is no longer unfloored");
   assert.doesNotMatch(line, /verif/, "no verify hold any more");
 });
 
