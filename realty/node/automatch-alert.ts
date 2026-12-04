@@ -70,7 +70,15 @@ export type AlertLoad = {
   message: string;
   /** The softer "budget not given" emails (automatch-soft-alert.ts). Both switches off by default. */
   soft: SoftLoad;
+  /**
+   * Only when the CRM wasn't fully read this run (the agents, properties or places): the tables not read. Then nothing is planned,
+   * nothing is sent or recorded, and `message` says so. Absent in a normal run.
+   */
+  crmIncomplete?: string[];
 };
+
+/** The shown message while a run is held for an incomplete CRM read. No names, no addresses. */
+export const CRM_HELD_MESSAGE = "The CRM wasn't fully read this run, so no alerts were sent. The next run will send normally.";
 
 export type SoftLoad = {
   alerts: AutoMatchAlert[];
@@ -92,7 +100,7 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const env = o.env ?? runtimeEnv();
   const root = o.root ?? periskopeRoot(env);
   const now = o.now ?? new Date();
-  const { result, agents } = await automatchRun({ ...o, env, root, now });
+  const { result, agents, crm } = await automatchRun({ ...o, env, root, now });
   const store = new PeriskopeStore(root);
   const opts = alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test });
   const inputs = emailable(result.pairs).map((p) => asInput(p, agents));
@@ -119,6 +127,23 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const built = buildSoftAutoMatchAlerts(inputs, opts);
   const softSent = store.softAlertSentRows();
   const softPlan = planSoftDispatch(built.alerts, softSent, sent, { live, preview });
+  // An incomplete CRM read (an agent or listing table, or the places) fails closed: the alerts stay for the page, but nothing is planned,
+  // sent or recorded, so the next complete run sends each pair once, as normal.
+  if (!crm.complete) {
+    return {
+      alerts,
+      plan: { send: [], suppress: [], skip: [] },
+      flip: flipReport(alerts, sent, holdKeys),
+      recordSuppressed: [],
+      enabled,
+      sendExisting,
+      sending: enabled && hasTransport,
+      hasTransport,
+      message: CRM_HELD_MESSAGE,
+      soft: { alerts: built.alerts, plan: { send: [], preview: [], skip: [], alreadyStrong: [] }, siblings: [], live, preview },
+      crmIncomplete: crm.missing,
+    };
+  }
   return {
     alerts,
     plan,
@@ -140,7 +165,8 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
 }
 
 export type SoftSyncResult = { candidates: number; wouldSend: number; sent: number; failed: number; previewed: number; live: boolean; preview: boolean };
-export type SyncAlertsResult = { suppressed: number; wouldSend: number; skipped: number; sent: number; failed: number; enabled: boolean; soft: SoftSyncResult };
+/** `held: true` only when the run was held for an incomplete CRM read: nothing was sent, and nothing was written to the sent log. */
+export type SyncAlertsResult = { suppressed: number; wouldSend: number; skipped: number; sent: number; failed: number; enabled: boolean; soft: SoftSyncResult; held?: true };
 
 /**
  * Record suppressions when sending is off (or on a first enabled tick with an empty store). When the flag is on and a
@@ -152,6 +178,10 @@ export async function syncAutoMatchAlerts(o: AutomatchOpts & { fetch?: SendFetch
   const root = o.root ?? periskopeRoot(env);
   const now = o.now ?? new Date();
   const loaded = await loadAutoMatchAlerts({ ...o, env, root, now });
+  if (loaded.crmIncomplete) {
+    // Table names only: no ids, no addresses, no secrets.
+    console.warn(`Auto-Match alerts held: the CRM wasn't fully read (${loaded.crmIncomplete.join(", ")}). Nothing sent or recorded this run.`);
+  }
   const store = new PeriskopeStore(root);
   const at = now.toISOString();
   const suppress: AlertSentRow[] = [
@@ -167,7 +197,7 @@ export async function syncAutoMatchAlerts(o: AutomatchOpts & { fetch?: SendFetch
     failed = r.failed;
   }
   const soft = await syncSoftAlerts(loaded.soft, { env, now, store, fetch: o.fetch });
-  return { suppressed: added, wouldSend: loaded.plan.send.length, skipped: loaded.plan.skip.length, sent, failed, enabled: loaded.enabled, soft };
+  return { suppressed: added, wouldSend: loaded.plan.send.length, skipped: loaded.plan.skip.length, sent, failed, enabled: loaded.enabled, soft, ...(loaded.crmIncomplete ? { held: true as const } : {}) };
 }
 
 /**

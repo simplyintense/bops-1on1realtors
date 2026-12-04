@@ -111,6 +111,7 @@ async function main(): Promise<void> {
     return;
   }
   if (!args.counts) await syncAutoMatchAlerts({ root });
+  if (loaded.crmIncomplete) console.error(loaded.message);
   const n = loaded.alerts.length;
   const summary =
     `Auto-Match Alert preview: ${n} match${n === 1 ? "" : "es"}. ` +
