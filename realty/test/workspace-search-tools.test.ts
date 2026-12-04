@@ -234,6 +234,23 @@ test("a market search passes the criteria on and answers framed, without photo l
   assert.doesNotMatch(out, /photo-a\.jpg/);
 });
 
+test("typed property types go to the market as the same canonical type", async () => {
+  const s = market(ok([]));
+  const typeOf = async (property_type: string) => {
+    await runWorkspaceSearchTool(MARKET_SEARCH_TOOL, { area: "Woodbrook", property_type }, { market: s.fn });
+    return s.m.calls.at(-1)!.propertyType;
+  };
+  for (const t of ["house", "apartment", "townhouse", "land", "commercial"]) {
+    assert.equal(await typeOf(t), t, t);
+  }
+  for (const value of ["Office", "office", " OFFICE ", "Commercial unit or building"]) {
+    const got = await typeOf(value);
+    assert.equal(got, "commercial", value);
+    assert.equal(got, await typeOf("commercial"), value);
+  }
+  assert.equal(await typeOf("land"), "land");
+});
+
 test("market arguments that are unreadable fall back to 'any'", async () => {
   const s = market(ok([]));
   await runWorkspaceSearchTool(MARKET_SEARCH_TOOL, { listing_type: "shortlet", property_type: "castle", currency: "EUR", beds_min: -1, area: "x".repeat(200) }, { market: s.fn });

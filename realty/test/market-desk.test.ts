@@ -203,7 +203,7 @@ test("property type: a valid one goes to the market as property_type, and an inv
   const invalid = await run(criteriaFromParams(new URLSearchParams("area=Woodbrook&propertyType=villa")), { hits: () => [hit("A")] });
   assert.equal("property_type" in invalid.fake.searches()[0], false);
   const wrongCase = await run(criteriaFromParams(new URLSearchParams("area=Woodbrook&propertyType=House")), { hits: () => [hit("A")] });
-  assert.equal("property_type" in wrongCase.fake.searches()[0], false);
+  assert.equal(wrongCase.fake.searches()[0].property_type, "house");
 });
 
 test("property_class on a hit becomes propertyClass; a missing or blank one is null", async () => {
@@ -306,6 +306,13 @@ test("criteriaFromParams reads the filters and ignores what it can't read", () =
     assert.equal(criteriaFromParams(new URLSearchParams(`propertyType=${t}`)).propertyType, t);
   }
   assert.equal(criteriaFromParams(new URLSearchParams("propertyType=")).propertyType, null);
+  const typed = (value: string) => criteriaFromParams(new URLSearchParams({ propertyType: value })).propertyType;
+  for (const value of ["Office", "office", " OFFICE ", "Commercial unit or building"]) {
+    assert.equal(typed(value), "commercial", value);
+    assert.equal(typed(value), typed("commercial"), value);
+  }
+  assert.equal(typed("land"), typed("Land"));
+  assert.equal(typed("land"), "land");
 });
 
 test("staff only: the search API is refused on the public demo and needs a session when the gate is on", async () => {
