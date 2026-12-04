@@ -18,7 +18,7 @@ import { PeriskopeStore } from "./periskope-store.ts";
  * read by the vendor matching in automatch-vendor.ts) releases that client's pairs there, so the vendor side never waits on this one.
  *
  * The row must be on the Automatch page now (a fair or strong pair, found the way the page finds it). An owner, or the agent who
- * holds that listing, may set it; anyone else gets 403. Only a flex hold can be confirmed: a verify or kind-of-space hold is 409.
+ * holds that listing, may set it; anyone else gets 403. Only a flex hold can be confirmed: a kind-of-space hold, or a row with no hold, is 409.
  * A confirm on a row that already shows one is 200 and changes nothing, so a double click is harmless.
  *   POST { requestId, listingKey }        → 200 { requestId, listingKey, flexible: true, changed }
  *   POST { requestId, listingKey, clear } → 200 { requestId, listingKey, flexible: false, changed }

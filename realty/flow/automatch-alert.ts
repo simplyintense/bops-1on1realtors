@@ -522,11 +522,15 @@ export function fitClauses(r: LeadInput): string[] {
   return out;
 }
 
-/** The recommendation: one sentence, "This is a strong fit: …", built from fitClauses. Pure. */
+/**
+ * The recommendation: one sentence, "This is a strong fit: …", built from fitClauses. A pair whose size is unconfirmed (sizeUnknown)
+ * says so in the same paragraph, so the agent checks the floor area before calling. Pure.
+ */
 export function matchFitText(r: LeadInput): string {
   const lead = bandOf(r.score) === "strong" ? "This is a strong fit" : "This could be a fit";
   const clauses = fitClauses(r);
-  return clauses.length ? `${lead}: ${clauses.join("; ")}.` : `${lead}.`;
+  const head = clauses.length ? `${lead}: ${clauses.join("; ")}.` : `${lead}.`;
+  return r.sizeUnknown ? `${head} Size unconfirmed: check the floor area before you call.` : head;
 }
 
 /** Words that name an extra need the score does not check (pets, office, parking, furnished, pool, garden, and similar). */

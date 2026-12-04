@@ -3,9 +3,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { askOf, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
+import { askOf, bandOf, FAIR, reapplyPenalties, totalScore, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, clientFlexConfirm, clientSizeAsk, emailable, type FlexConfirm, holdLabel, listingFloorSqft, sizeBand, sizeGate, SIZE_ABOUT, SIZE_FLEX, SIZE_OVER_RANGE, SIZE_OVER_SINGLE } from "../flow/size-gate.ts";
+import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, emailable, type FlexConfirm, holdLabel, landOrCommercialPair, listingFloorSqft, sizeBand, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -139,34 +139,29 @@ test("the band's boundaries: the constants give 95%, 75%, the range cap (+25%) a
   assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000)), "over");
 });
 
-test("a warehouse with only a lot figure (no floor area) is held for verification, not sent", () => {
+test("a warehouse with only a lot figure (no floor area) is unknown: scored lower, not held", () => {
   const ask = { floor: FLOOR(20_000) };
   const g = sizeGate(ask, WAREHOUSE({ squareFeet: undefined, lotSqft: 40_000 }));
-  assert.equal(g.verdict, "held");
-  assert.equal(g.verdict === "held" && g.hold.kind, "verify");
-  assert.match(g.verdict === "held" ? g.hold.text : "", /^Only the land area is listed \(40,000 sq ft\)/);
-  assert.match(g.verdict === "held" ? g.hold.text : "", /verify the floor area before sending/);
+  assert.deepEqual(g, { verdict: "unknown", text: "Size unconfirmed: only the land area is listed (40,000 sq ft), scored lower" });
 });
 
-test("a commercial listing whose floor area equals its land figure is held for verification", () => {
+test("a commercial listing whose floor area equals its land figure is unknown: scored lower, not held", () => {
   const ask = { floor: FLOOR(20_000) };
   const g = sizeGate(ask, WAREHOUSE({ squareFeet: "20,000 sq ft", lotSqft: 20_000 }));
-  assert.equal(g.verdict, "held");
-  assert.equal(g.verdict === "held" && g.hold.kind, "verify");
-  assert.match(g.verdict === "held" ? g.hold.text : "", /Floor area unclear \(same figure as the land/);
+  assert.equal(g.verdict, "unknown");
+  assert.match(g.verdict === "unknown" ? g.text : "", /^Size unconfirmed: floor area unclear \(same figure as the land, 20,000 sq ft\), scored lower$/);
   // Within 1% counts as the same figure; 5% apart is not.
-  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "20,100 sq ft", lotSqft: 20_000 })).verdict, "held");
+  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "20,100 sq ft", lotSqft: 20_000 })).verdict, "unknown");
   assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "21,000 sq ft", lotSqft: 20_000 })).verdict, "fits");
   // A residential listing is not held for this (only commercial and land listings are).
   assert.equal(sizeGate(ask, WAREHOUSE({ propertyKind: "rental", squareFeet: "20,000 sq ft", lotSqft: 20_000 })).verdict, "fits");
 });
 
-test("a floor area that is empty or unparseable is held for verification", () => {
+test("a floor area that is empty or unparseable is unknown: scored lower, not held", () => {
   const ask = { floor: FLOOR(20_000) };
   for (const squareFeet of ["", "approx. big", null, undefined]) {
     const g = sizeGate(ask, WAREHOUSE({ squareFeet: squareFeet as string | null | undefined }));
-    assert.equal(g.verdict === "held" && g.hold.kind, "verify", `squareFeet ${JSON.stringify(squareFeet)}`);
-    assert.match(g.verdict === "held" ? g.hold.text : "", /Floor area not listed: verify it before sending/);
+    assert.deepEqual(g, { verdict: "unknown", text: "Size unconfirmed: floor area not listed, scored lower" }, `squareFeet ${JSON.stringify(squareFeet)}`);
   }
   assert.equal(listingFloorSqft({ squareFeet: "" }), null);
   assert.equal(listingFloorSqft({ squareFeet: "approx. big" }), null);
@@ -174,13 +169,11 @@ test("a floor area that is empty or unparseable is held for verification", () =>
   assert.equal(listingFloorSqft({ squareFeet: 2_500 }), 2_500, "a bare number in the CRM's square feet field is sq ft");
 });
 
-test("a land ask (lot, 1 acre or more) against a land listing: 30,000 out, 40,000 held flex, no lot listed held for verification", () => {
+test("a land ask (lot, 1 acre or more) against a land listing: 30,000 out, 40,000 held flex, no lot listed unknown (scored lower)", () => {
   const ask = { lot: FLOOR(43_560) };
   assert.equal(bandOfGate(ask, LAND({ lotSqft: 30_000 })), "out");
   assert.equal(bandOfGate(ask, LAND({ lotSqft: 40_000 })), "held flex");
-  const none = sizeGate(ask, LAND({ lotSqft: null }));
-  assert.equal(none.verdict === "held" && none.hold.kind, "verify");
-  assert.match(none.verdict === "held" ? none.hold.text : "", /Lot size not listed: verify it before sending/);
+  assert.deepEqual(sizeGate(ask, LAND({ lotSqft: null })), { verdict: "unknown", text: "Size unconfirmed: lot size not listed, scored lower" });
   assert.equal(bandOfGate(ask, LAND({ lotSqft: 43_560 })), "fits");
 });
 
@@ -296,9 +289,9 @@ function fakeSeam(listings: Listing[], agents: SeamAgent[]): CrmSeam {
   };
 }
 
-test("the alert path: a strong pair held for size is never turned into an agent alert; the same pair without the gate is", async () => {
-  // A strong 2-bed rental in Westmoorings asking for about 1,000 sq ft. Three listings: one with no floor area listed (held for
-  // verification), one at 1,000 sq ft (fits, so it is alerted), one at 5,000 sq ft (far too big, dropped).
+test("the alert path: a far-too-big pair is never turned into an agent alert; a listing with no floor area is scored lower and still alerted; the gate off keeps all three", async () => {
+  // A strong 2-bed rental in Westmoorings asking for about 1,000 sq ft. Three listings: one with no floor area listed (unknown: scored
+  // 5 lower, still strong, so alerted), one at 1,000 sq ft (fits, so it is alerted), one at 5,000 sq ft (far too big, dropped).
   const root = storeRoot([
     {
       messageId: "msg-size-1",
@@ -328,11 +321,12 @@ test("the alert path: a strong pair held for size is never turned into an agent 
   const gated = await automatchRun({ env, root, seam, areas: AREAS, now: NOW });
   assert.deepEqual(gated.result.pairs.map((p: AutomatchRow) => p.listing.title).sort(), ["Fits flat, Westmoorings", "No size flat, Westmoorings"], "the far-too-big listing is gone from the desk");
   const held = gated.result.pairs.find((p: AutomatchRow) => p.listing.title === "No size flat, Westmoorings");
-  assert.equal(held?.sizeHold?.kind, "verify", "the listing with no floor area stays on the desk, marked held");
+  assert.equal(held?.sizeHold, undefined, "the listing with no floor area is not held");
+  assert.equal(held?.sizeUnknown?.points, 5, "it is scored lower instead, with the note");
 
   const alertsGated = await loadAutoMatchAlerts({ env, root, seam, areas: AREAS, now: NOW });
-  const titles = alertsGated.alerts.map((a) => a.listingTitle);
-  assert.deepEqual(titles, ["Fits, Westmoorings, 2-bed apartment"], "only the fitting listing is alerted: the held one is never emailed");
+  const titles = alertsGated.alerts.map((a) => a.listingTitle).sort();
+  assert.deepEqual(titles, ["Fits, Westmoorings, 2-bed apartment", "No size, Westmoorings, 2-bed apartment"], "the fitting one and the unknown-size one (still strong) are alerted; the far-too-big one is not");
 
   const ungated = await automatchRun({ env, root, seam, areas: AREAS, now: NOW, sizeGate: false });
   assert.equal(ungated.result.pairs.length, 3, "with the gate off (the dry run), all three pairs are there, unmarked");
@@ -375,9 +369,9 @@ test("the dry run compares the gate off and on: the excluded and held counts, th
   assert.deepEqual(first.before, { strong: 3, fair: 0 }, "the gate off: all three pairs");
   assert.deepEqual(first.after, { strong: 2, fair: 0 }, "the gate on: the far-too-big one is gone");
   assert.equal(first.byBand.strong["excluded over"], 1);
-  assert.equal(first.byBand.strong["held verify"], 1);
+  assert.equal(first.byBand.strong["scored lower"], 1);
   assert.equal(first.byBand.strong.unchanged, 1);
-  assert.equal(first.strongNotEmailed, 2, "the excluded and the held pairs would not be emailed");
+  assert.equal(first.strongNotEmailed, 1, "only the excluded pair would not be emailed: the unknown-size one is scored lower and still sent");
   assert.equal(first.sample.length, 2, "the changed pairs, up to the sample size");
 
   const askId = first.compared[0].ask.id;
@@ -388,7 +382,7 @@ test("the dry run compares the gate off and on: the excluded and held counts, th
   for (const secret of ["+18685550199", "Test Renter", "dana@1on1.example", "Dana Holder", "Test Group A", "chat-test"]) {
     assert.equal(printed.includes(secret), false, `the dry run never prints ${secret}`);
   }
-  assert.match(summaryText(second), /excluded 1 \(under 0, over 1\), held flex 0, held to verify 1, unchanged 1/);
+  assert.match(summaryText(second), /excluded 1 \(under 0, over 1\), held flex 0, scored lower 1, unchanged 1/);
 });
 
 /** A scored pair for one ask (a 20,000 sq ft warehouse ask, the id given) against one listing, as applySizeGate reads it. */
@@ -419,12 +413,12 @@ test("a 14,000 sq ft listing stays out even when the agent confirms flexibility"
   assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "14,000 sq ft" }))], confirmAll), []);
 });
 
-test("a land-only listing stays held for verification even when confirmed", () => {
+test("a land-only listing is not held, so a confirm changes nothing: it is sent scored lower, with the land wording", () => {
   const got = applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: undefined, lotSqft: 40_000 }))], confirmAll);
   assert.equal(got.length, 1);
-  assert.equal(got[0].sizeHold?.kind, "verify");
-  assert.equal(got[0].sizeFlex, undefined);
-  assert.equal(emailable(got).length, 0);
+  assert.equal(got[0].sizeHold, undefined);
+  assert.equal(got[0].sizeFlex, undefined, "no flex confirm: there was no flex hold");
+  assert.equal(got[0].sizeUnknown?.text, "Size unconfirmed: only the land area is listed (40,000 sq ft), scored lower");
 });
 
 test("a use hold stays even when the size is confirmed flexible", () => {
@@ -450,31 +444,29 @@ test("emailable keeps a confirmed flex pair and drops the unconfirmed one (the c
   assert.deepEqual(emailable(got).map((p) => p.listing.id), ["c", "f"]);
 });
 
-test("holdLabel names the use hold 'Held: confirm the kind of space'; the others keep their wording", () => {
+test("holdLabel names the use hold 'Held: confirm the kind of space'; the flex hold keeps its wording", () => {
   assert.equal(holdLabel({ kind: "use", text: "" }), "Held: confirm the kind of space");
   assert.equal(holdLabel({ kind: "flex", text: "" }), "Held: confirm size flexibility");
-  assert.equal(holdLabel({ kind: "verify", text: "" }), "Held: verify floor area");
 });
 
 /* ---------------- the CRM's floor-or-land marker (size_basis) ---------------- */
 
-test("marker land: the squareFeet figure is the land, so the floor is held for verification with the land wording, and is never a floor", () => {
+test("marker land: the squareFeet figure is the land, so the floor is unknown (scored lower) with the land wording, and is never a floor", () => {
   const ask = { floor: FLOOR(20_000) };
   const g = sizeGate(ask, WAREHOUSE({ squareFeet: "24,000 sq ft", sizeBasis: "land" }));
-  assert.equal(g.verdict === "held" && g.hold.kind, "verify");
-  assert.equal(g.verdict === "held" ? g.hold.text : "", "Only the land area is listed (24,000 sq ft): verify the floor area before sending");
+  assert.equal(g.verdict, "unknown");
+  assert.equal(g.verdict === "unknown" ? g.text : "", "Size unconfirmed: only the land area is listed (24,000 sq ft), scored lower");
   assert.equal(listingFloorSqft({ squareFeet: "24,000 sq ft", sizeBasis: "land" }), null);
   // No figure to call land: the old wording for a missing floor area, with the lot if there is one.
   const noFigure = sizeGate(ask, WAREHOUSE({ squareFeet: undefined, lotSqft: 40_000, sizeBasis: "land" }));
-  assert.equal(noFigure.verdict === "held" ? noFigure.hold.text : "", "Only the land area is listed (40,000 sq ft): verify the floor area before sending");
+  assert.equal(noFigure.verdict === "unknown" ? noFigure.text : "", "Size unconfirmed: only the land area is listed (40,000 sq ft), scored lower");
 });
 
-test("marker unclear (the column's default): every floor ask is held for verification, whatever the figure", () => {
+test("marker unclear (the column's default): every floor ask is unknown (scored lower, not held), whatever the figure", () => {
   const ask = { floor: FLOOR(20_000) };
   for (const squareFeet of ["20,000 sq ft", "5,000 sq ft", undefined]) {
     const g = sizeGate(ask, WAREHOUSE({ squareFeet, sizeBasis: "unclear" }));
-    assert.equal(g.verdict === "held" && g.hold.kind, "verify", String(squareFeet));
-    assert.equal(g.verdict === "held" ? g.hold.text : "", "Floor area unclear: verify before sending", String(squareFeet));
+    assert.deepEqual(g, { verdict: "unknown", text: "Size unconfirmed: floor area unclear, scored lower" }, String(squareFeet));
   }
   assert.equal(listingFloorSqft({ squareFeet: "20,000 sq ft", sizeBasis: "unclear" }), null);
 });
@@ -482,7 +474,7 @@ test("marker unclear (the column's default): every floor ask is held for verific
 test("marker floor: the figure is trusted, so the same-figure-as-land guess is skipped; no marker reads as before", () => {
   const ask = { floor: FLOOR(20_000) };
   const same = { squareFeet: "20,000 sq ft", lotSqft: 20_000 };
-  assert.equal(bandOfGate(ask, WAREHOUSE(same)), "held verify", "unmarked, the same figure for floor and land is held");
+  assert.equal(bandOfGate(ask, WAREHOUSE(same)), "unknown", "unmarked, the same figure for floor and land is unknown (scored lower)");
   assert.equal(bandOfGate(ask, WAREHOUSE({ ...same, sizeBasis: "floor" })), "fits", "marked floor, it is trusted");
   assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "18,000 sq ft", sizeBasis: "floor" })), "held flex");
   assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "18,000 sq ft", sizeBasis: null })), "held flex", "a null marker is no marker");
@@ -519,3 +511,224 @@ test("clientFlexConfirm: only a flexible client with a confirm time is confirmed
   assert.equal(clientFlexConfirm({ sizeFlexible: false, sizeFlexibleAt: at }), undefined);
   assert.equal(clientFlexConfirm({ sizeFlexible: undefined, sizeFlexibleAt: at }), undefined);
 });
+
+/* ---------------- an unknown size is scored lower, not held (SIZE_UNKNOWN_PENALTY) ---------------- */
+
+/** A residential rental flat ask: 2 beds, up to TT$10,000, in Westmoorings (the FLAT listing's area). Scores 100 with no size asked. */
+const FLAT_ASK = (over: Partial<AutomatchAsk> = {}): AutomatchAsk => ASK({ id: "flat-ask", area: "Westmoorings", type: "apartment", beds: 2, budget: 10_000, listingType: "rent", ...over });
+/** A pair scored as the matcher scores it, for the ask against the listing (same area). */
+const scoredWith = (ask: AutomatchAsk, listing: Listing): AutomatchPair => ({ ...scorePair(ask, listing, { areaRelation: "same", now: NOW }), ask, listing, areaRelation: "same" });
+const UNKNOWN_FLOOR_TEXT = "Size unconfirmed: floor area not listed, scored lower";
+
+test("an unknown floor area is not held: the pair is sent, scored lower by 5, with sizeUnknown and its note", () => {
+  const pair = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "no-size" }));
+  const [got] = applySizeGate([pair]);
+  assert.equal(got.sizeHold, undefined, "not held");
+  assert.equal(got.sizeFlex, undefined);
+  assert.deepEqual(got.sizeUnknown, { points: 5, text: UNKNOWN_FLOOR_TEXT });
+  assert.equal(got.score, pair.score - 5, "lowered by exactly 5");
+  assert.ok(got.reason.endsWith(UNKNOWN_FLOOR_TEXT), got.reason);
+  assert.deepEqual(got.penalty?.sizeUnknown, { points: 5, floor: FAIR }, "the size points and floor are on the pair's penalty, so feedback can't put them back");
+  assert.equal(got.penalty?.points, 0, "the furnishing and kind points are kept apart from the size points");
+  assert.equal(emailable([got]).length, 1, "an unknown size is emailable");
+});
+
+test("the penalty is exactly 5 for a residential seeker and 15 for a warehouse or land seeker", () => {
+  assert.equal(SIZE_UNKNOWN_PENALTY, 5);
+  assert.equal(SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, 15);
+  const residential = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "r" }));
+  assert.equal(applySizeGate([residential])[0].score, residential.score - 5);
+  const warehouse = flexPair("w", WAREHOUSE({ id: "w-unknown", squareFeet: undefined }));
+  const [w] = applySizeGate([warehouse]);
+  assert.equal(w.sizeUnknown?.points, 15, "a warehouse ask takes the bigger penalty");
+  assert.equal(w.score, warehouse.score - 15);
+  const landAsk = ASK({ id: "land-ask", type: "land", listingType: "sale", budget: 2_000_000, floor: FLOOR(20_000) });
+  const land = scoredWith(landAsk, LAND({ id: "land-unknown", title: "Land, Maraval", lotSqft: null }));
+  const [l] = applySizeGate([land]);
+  assert.equal(l.sizeUnknown?.points, 15, "a land ask takes the bigger penalty");
+  assert.equal(l.score, Math.max(0, land.score - 15));
+});
+
+test("landOrCommercialPair: land or commercial asks, warehouse and office asks (typed residential by categoryOfRequest), or no category with a land listing", () => {
+  assert.equal(landOrCommercialPair({ type: "land", beds: null }, FLAT()), true);
+  assert.equal(landOrCommercialPair({ type: "commercial", beds: null }, FLAT()), true);
+  assert.equal(landOrCommercialPair({ type: "warehouse", beds: null }, FLAT()), true);
+  assert.equal(landOrCommercialPair({ type: "office", beds: null }, FLAT()), true);
+  assert.equal(landOrCommercialPair({ type: "apartment", beds: 2 }, FLAT()), false);
+  assert.equal(landOrCommercialPair({ type: null, beds: null }, FLAT()), false, "no category and a residential listing");
+});
+
+test("landOrCommercialPair: a lot-size-only ask, a type or text naming retail, shop, showroom, venue or commercial, and a LAND or COMMERCIAL listing all count", () => {
+  const lotOnly = { type: null, beds: null, lot: { min: 43_560, max: null } };
+  assert.equal(landOrCommercialPair(lotOnly, FLAT()), true, "a lot-size-only ask");
+  assert.equal(landOrCommercialPair({ ...lotOnly, floor: { min: 1_000, max: null } }, FLAT()), false, "a floor is named too: not lot-only");
+  for (const text of ["looking for a shop in Port of Spain", "a showroom on the main road", "retail space", "a venue for events", "commercial premises"]) {
+    assert.equal(landOrCommercialPair({ type: null, beds: null, text }, FLAT()), true, text);
+  }
+  assert.equal(landOrCommercialPair({ type: null, beds: 2, text: "2 bed apartment" }, FLAT()), false, "a residential text");
+  assert.equal(landOrCommercialPair({ type: null, beds: 2 }, LAND()), true, "named as residential by its bedrooms, but the LISTING is land: it decides");
+  assert.equal(landOrCommercialPair({ type: "apartment", beds: 2 }, WAREHOUSE()), true, "a commercial listing, whatever the ask");
+});
+
+test("sizeUnconfirmedMayBeEmailed: only a STRONG pair with an unconfirmed size may be emailed", () => {
+  assert.equal(sizeUnconfirmedMayBeEmailed("strong"), true);
+  assert.equal(sizeUnconfirmedMayBeEmailed("fair"), false);
+  assert.equal(sizeUnconfirmedMayBeEmailed(null), false);
+});
+
+test("applySizeUnknownPenalty: a residential penalty never drops a match below FAIR; a land or commercial one (no floor) can; never below 0", () => {
+  assert.equal(applySizeUnknownPenalty(78, 5, FAIR), 73, "strong 78 becomes fair 73");
+  assert.equal(applySizeUnknownPenalty(75, 5, FAIR), 70, "the strong line less 5 is fair");
+  assert.equal(applySizeUnknownPenalty(53, 5, FAIR), 50, "53 less 5 is 48, floored at FAIR 50");
+  assert.equal(applySizeUnknownPenalty(52, 5, FAIR), 50, "52 stays at or above 50 (floored)");
+  assert.equal(applySizeUnknownPenalty(50, 5, FAIR), 50, "exactly FAIR stays FAIR");
+  assert.equal(applySizeUnknownPenalty(49, 5, FAIR), 44, "below FAIR: plain, 49 becomes 44");
+  assert.equal(applySizeUnknownPenalty(60, 15, null), 45, "land or commercial: no floor, 60 becomes 45");
+  assert.equal(applySizeUnknownPenalty(40, 15, null), 25, "land or commercial below FAIR is plain");
+  assert.equal(applySizeUnknownPenalty(10, 15, null), 0, "never below 0");
+  assert.equal(applySizeUnknownPenalty(3, 5, FAIR), 0, "never below 0 under FAIR");
+  assert.equal(applySizeUnknownPenalty(12, 15, FAIR), 0, "never below 0, with a floor");
+});
+
+test("the penalty on a pair: a strong 78 residential pair with an unknown size is 73 (fair); a 52 is 50; a 49 is 44; a land 60 is 45; never below 0", () => {
+  const base = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "floor-check" }));
+  const at = (score: number) => applySizeGate([{ ...base, score }])[0];
+  assert.equal(at(78).score, 73, "strong to fair");
+  assert.equal(bandOf(at(78).score), "fair");
+  assert.equal(at(52).score, 50, "floored at FAIR");
+  assert.equal(at(49).score, 44, "below FAIR: plain");
+  const landPair = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), LAND({ id: "land-check", lotSqft: null }));
+  const landAt = (score: number) => applySizeGate([{ ...landPair, score }])[0];
+  assert.equal(landAt(60).score, 45, "land or commercial: no floor");
+  assert.equal(landAt(10).score, 0, "never below 0");
+  assert.equal(landAt(60).sizeUnknown?.points, 15);
+  assert.equal(at(78).penalty?.sizeUnknown?.floor, FAIR, "the residential floor is on the penalty");
+  assert.equal(landAt(60).penalty?.sizeUnknown?.floor, null, "no floor on the land penalty");
+  assert.equal(at(78).penalty?.points, 0, "the size points are kept apart from the furnishing and kind points");
+});
+
+test("reapplyPenalties after a feedback rescore gives the same result the gate gave: the floor and the land rule both hold", () => {
+  const scored = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "fb-floor" }));
+  const [sent] = applySizeGate([scored]);
+  // The feedback rescores the pair from its parts (its area part drops), so the score is worked out again without the size penalty.
+  const parts = { ...sent.parts, area: 0 };
+  const total = totalScore(parts);
+  const rescored = { ...sent, parts, score: total };
+  const [kept] = reapplyPenalties([rescored]);
+  assert.equal(kept.score, applySizeUnknownPenalty(total, 5, FAIR), "the residential penalty, floored at FAIR, is back on");
+  assert.ok(kept.score >= Math.min(total, FAIR), "never below FAIR because of the penalty alone");
+  // The same pair, with no change, reapplies to the gate's own score.
+  const [again] = reapplyPenalties([sent]);
+  assert.equal(again.score, sent.score, "an unchanged pair keeps its gate score");
+  // A land pair: no floor, so the reapplied score can fall below FAIR, as the gate's did.
+  const land = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), LAND({ id: "fb-land", lotSqft: null }));
+  const [landSent] = applySizeGate([{ ...land, score: 60 }]);
+  const landParts = { ...landSent.parts, area: 0 };
+  const [landKept] = reapplyPenalties([{ ...landSent, parts: landParts, score: totalScore(landParts) }]);
+  assert.equal(landKept.score, Math.max(0, totalScore(landParts) - 15), "the land penalty (no floor) is back on");
+});
+
+test("every unconfirmed size's sentence starts with \"Size unconfirmed\" (floor, land only, lot, unclear, range, dotted, same figure)", () => {
+  const texts = [
+    sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: undefined })),
+    sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "10.000 sq ft" })),
+    sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "5,000 to 6,000 sq ft" })),
+    sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "24,000 sq ft", sizeBasis: "unclear" })),
+    sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "24,000 sq ft", sizeBasis: "land" })),
+    sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "24,000 sq ft", lotSqft: 24_000, propertyKind: "commercial" })),
+    sizeGate({ lot: FLOOR(43_560) }, LAND({ lotSqft: null })),
+  ];
+  for (const g of texts) {
+    if (g.verdict !== "unknown") continue;
+    assert.ok(g.text.startsWith("Size unconfirmed"), g.text);
+    assert.ok(g.text.endsWith(", scored lower"), g.text);
+  }
+  assert.equal(texts.filter((g) => g.verdict === "unknown").length, 7, "seven unknown reads");
+});
+
+test("a size as a range, or with a dot as the thousands separator, is unknown, never a figure (10.000 is not 10 sq ft); 10,000 is still 10,000", () => {
+  assert.equal(listingFloorSqft({ squareFeet: "10.000" }), null, "10.000 is not 10");
+  assert.equal(listingFloorSqft({ squareFeet: "1.250.000 sq ft" }), null, "1.250.000 is not 1 or 1.25");
+  assert.equal(listingFloorSqft({ squareFeet: "5000 to 6000" }), null, "a range is unknown");
+  assert.equal(listingFloorSqft({ squareFeet: "5,000 to 6,000 sq ft" }), null, "a range with commas is unknown");
+  assert.equal(listingFloorSqft({ squareFeet: "5,000 - 6,000 sq ft" }), null, "a dashed range is unknown");
+  assert.equal(listingFloorSqft({ squareFeet: "10,000" }), 10_000, "10,000 is still 10,000");
+  assert.equal(listingFloorSqft({ squareFeet: "10,000 sq ft" }), 10_000);
+  assert.equal(listingFloorSqft({ squareFeet: "approx 5000" }), null, "approx is unknown (as before)");
+  assert.equal(listingFloorSqft({ squareFeet: "tbc" }), null, "tbc is unknown (as before)");
+  const dotted = sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "10.000" }));
+  assert.equal(dotted.verdict, "unknown", "held as unknown: not out, not a 10 sq ft fail");
+  const [kept] = applySizeGate([flexPair("dot", WAREHOUSE({ id: "dot", squareFeet: "10.000" }))]);
+  assert.equal(kept.sizeUnknown?.points, 15, "a warehouse ask: the land and commercial penalty");
+  assert.ok(kept.reason.includes("Size unconfirmed"), kept.reason);
+});
+
+test("an otherwise perfect residential match stays STRONG: 100 becomes 95; at the strong line, 75 becomes 70 and is FAIR", () => {
+  const perfect = scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "perfect" }));
+  assert.equal(perfect.score, 100, "the fixture is a perfect residential match");
+  const [got] = applySizeGate([perfect]);
+  assert.equal(got.score, 95);
+  assert.equal(bandOf(got.score), "strong");
+  assert.equal(emailable([got]).length, 1, "a great match with an unknown size is still emailed");
+  const [fair] = applySizeGate([{ ...perfect, score: 75 }]);
+  assert.equal(fair.score, 70);
+  assert.equal(bandOf(fair.score), "fair", "the boundary: 75 less 5 is FAIR, not STRONG");
+});
+
+test("reapplyPenalties keeps the unknown-size points after the agents' feedback rescores the pair from its parts", () => {
+  const [sent] = applySizeGate([scoredWith(FLAT_ASK({ floor: FLOOR(1_000) }), FLAT({ id: "fb" }))]);
+  // What learnFromFeedback does to a nearby pair marked wrong: the area part drops and the score is worked out again from the parts,
+  // which knows nothing of the size penalty. The reapply puts it back.
+  const parts = { ...sent.parts, area: 0 };
+  const rescored = { ...sent, parts, score: totalScore(parts) };
+  assert.equal(rescored.score, totalScore(parts), "the feedback's rescore, without the size penalty");
+  const [kept] = reapplyPenalties([rescored]);
+  assert.equal(kept.score, totalScore(parts) - 5, "the 5 points are back on");
+});
+
+test("a flex hold is unchanged: held with no size penalty, cleared by the confirm with the same score", () => {
+  const pair = flexPair("f", WAREHOUSE({ id: "w18", squareFeet: "18,000 sq ft" }));
+  const [held] = applySizeGate([pair]);
+  assert.equal(held.sizeHold?.kind, "flex");
+  assert.equal(held.score, pair.score, "no penalty on a flex hold");
+  assert.equal(held.sizeUnknown, undefined);
+  assert.equal(held.penalty, undefined);
+  const [sent] = applySizeGate([pair], confirmAll);
+  assert.equal(sent.sizeHold, undefined);
+  assert.deepEqual(sent.sizeFlex, CONFIRM, "the confirm still clears it");
+  assert.equal(sent.score, pair.score);
+});
+
+test("a known size far too small or far over is still dropped by default, with or without a confirm", () => {
+  assert.equal(SIZE_OUT_PENALTY, null, "the default keeps the drop");
+  assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "60,000 sq ft" }))]), []);
+  assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "10,000 sq ft" }))], confirmAll), []);
+});
+
+test("SIZE_OUT_PENALTY numeric path: null drops a known out size; a number keeps the pair, takes that many points off, with its sentence", () => {
+  const over = flexPair("big", WAREHOUSE({ id: "big", squareFeet: "60,000 sq ft" }));
+  const small = flexPair("small", WAREHOUSE({ id: "small", squareFeet: "10,000 sq ft" }));
+  assert.deepEqual(applySizeGate([over], { outPenalty: null }), [], "null: dropped, as today");
+  const [kept] = applySizeGate([over], { outPenalty: 10 });
+  assert.equal(kept.listing.id, "big", "kept");
+  assert.equal(kept.score, Math.max(0, over.score - 10), "10 points off");
+  assert.ok(kept.reason.endsWith("60,000 sq ft is far bigger than the 20,000 sq ft or more asked"), kept.reason);
+  assert.equal(kept.penalty?.points, 10);
+  assert.equal(kept.sizeHold, undefined, "not a hold");
+  assert.equal(kept.sizeUnknown, undefined, "not an unknown size either: it is a known size out of range");
+  const [smallKept] = applySizeGate([small], { outPenalty: 10 });
+  assert.ok(smallKept.reason.endsWith("10,000 sq ft is too small for the 20,000 sq ft or more asked"), smallKept.reason);
+  assert.equal(applySizeGate([small, over], { outPenalty: 10 }).length, 2);
+});
+
+test("a kind-of-space hold is unchanged, and a pair whose use is held gets no size penalty even when its size is unknown", () => {
+  const pair = flexPair("u", WAREHOUSE({ id: "unit", title: "Commercial unit, Chaguanas", squareFeet: undefined }));
+  const [got] = applySizeGate([pair]);
+  assert.equal(got.sizeHold?.kind, "use");
+  assert.equal(got.sizeUnknown, undefined, "no unknown-size note on a use-held pair");
+  assert.equal(got.score, pair.score, "no size penalty");
+  assert.equal(got.penalty, undefined);
+  assert.ok(got.reason.endsWith("Kind of space not stated: confirm it is warehouse or storage space before sending"), got.reason);
+  assert.equal(emailable([got]).length, 0, "a use hold is never emailed");
+});
+

@@ -8,7 +8,7 @@ import { FAIR, STRONG } from "../flow/automatch.ts";
 import { clientFlexConfirm } from "../flow/size-gate.ts";
 import { Crm, crmEnv, type CrmClientDemand } from "../crm.ts";
 import type { AgentReply } from "../node/agent-search.ts";
-import { automatchVendor, VENDOR_CLIENT_MAX_AGE_DAYS, VENDOR_REQUEST_MAX_AGE_DAYS } from "../node/automatch-vendor.ts";
+import { automatchVendor, confirmedSizeFirst, VENDOR_CLIENT_MAX_AGE_DAYS, VENDOR_REQUEST_MAX_AGE_DAYS } from "../node/automatch-vendor.ts";
 import type { SearchRow } from "../node/search-store.ts";
 import { GATE_OPEN_PATHS } from "../../lib/gate.ts";
 
@@ -118,7 +118,7 @@ async function run(body: unknown, o: RunOpts = {}): Promise<AgentReply> {
   });
 }
 
-type ClientOut = { client_id: string; name: string | null; client_type: string; intent: string; locations: string[]; bedrooms_min: number | null; bedrooms_max: number | null; score: number; reasons: string[]; status: string | null; size_hold?: string };
+type ClientOut = { client_id: string; name: string | null; client_type: string; intent: string; locations: string[]; bedrooms_min: number | null; bedrooms_max: number | null; score: number; reasons: string[]; status: string | null; size_hold?: string; size_unconfirmed?: boolean };
 type DemandOut = { id: string; title: string; score: number; reasons: string[]; excerpt: string | null; post_url: string | null; posted_at: string | null };
 const clientsOf = (r: AgentReply) => r.body.client_matches as ClientOut[];
 const demandOf = (r: AgentReply) => r.body.whatsapp_requests as DemandOut[];
@@ -442,10 +442,30 @@ test("a flexible-confirmed client gets 18,000 sq ft without size_hold, with a no
   assert.ok(clientsOf(flagOnly)[0].size_hold, "held");
 });
 
-test("an offer with no floor area holds a sized client for verification, never sends them", async () => {
-  const r = await run(WEST_HILLS_FLAT, { clients: [SIZED()], demand: [] });
-  assert.deepEqual(clientIds(r), ["client-1"]);
-  assert.equal(clientsOf(r)[0].size_hold, "Floor area not listed: verify it before sending");
+test("an offer with no floor area is not held: the sized client is matched, scored 5 lower, with size_unconfirmed", async () => {
+  const unknown = await run(WEST_HILLS_FLAT, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(unknown), ["client-1"]);
+  assert.equal("size_hold" in clientsOf(unknown)[0], false, "not held");
+  assert.equal(clientsOf(unknown)[0].size_unconfirmed, true);
+  assert.ok(clientsOf(unknown)[0].reasons[0].endsWith("Size unconfirmed: floor area not listed, scored lower"), clientsOf(unknown)[0].reasons[0]);
+  const fits = await run({ ...WEST_HILLS_FLAT, square_feet: 20_000 }, { clients: [SIZED()], demand: [] });
+  assert.equal(clientsOf(fits)[0].score - clientsOf(unknown)[0].score, 5, "the same match, 5 points lower");
+  assert.equal("size_unconfirmed" in clientsOf(fits)[0], false, "a known fitting size is not unconfirmed");
+});
+
+test("the results list: confirmed-size matches first, then the size-unconfirmed ones, each group in its own order (a stable partition)", () => {
+  const rows = [{ id: "a", unconfirmed: true }, { id: "b", unconfirmed: false }, { id: "c", unconfirmed: true }, { id: "d", unconfirmed: false }];
+  assert.deepEqual(confirmedSizeFirst(rows, (r) => r.unconfirmed).map((r) => r.id), ["b", "d", "a", "c"]);
+  assert.deepEqual(confirmedSizeFirst([{ id: "x", unconfirmed: false }], (r) => r.unconfirmed).map((r) => r.id), ["x"], "no unconfirmed rows: unchanged");
+});
+
+test("the vendor reply: an unconfirmed-size client comes after every confirmed-size client, and carries size_unconfirmed", async () => {
+  const r = await run(WEST_HILLS_FLAT, { clients: [SIZED(), CLIENT({ id: "client-2", name: "Invented Buyer Bea" })], demand: [] });
+  const flags = clientsOf(r).map((m) => m.size_unconfirmed === true);
+  assert.ok(flags.includes(true), "the sized client, with no floor area on the offer, is an unconfirmed match");
+  assert.deepEqual(flags, [...flags].sort((a, b) => Number(a) - Number(b)), "every confirmed match comes before the unconfirmed ones");
+  assert.equal(clientsOf(r).find((m) => m.client_id === "client-1")?.size_unconfirmed, true);
+  assert.equal("size_note" in clientsOf(r)[0], false, "size_note is gone");
 });
 
 test("a client with no size is untouched: no size_hold, no size wording, even for a small offer", async () => {

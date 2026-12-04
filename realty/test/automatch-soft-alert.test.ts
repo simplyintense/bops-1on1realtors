@@ -89,6 +89,13 @@ test("candidate: no budget, fair, same area, beds fit, recent", () => {
   assert.equal(isSoftCandidate(row({ beds: 2, bedsMax: 3, listingBeds: 3 }), NOW), true, "inside the asked range");
 });
 
+test("a FAIR pair with an unconfirmed size is not a softer-email candidate (only a STRONG one may be emailed as a match); a fair pair with a known size is", () => {
+  const unknown = { ...row({ score: 60 }), sizeUnknown: { points: 5, text: "Size unconfirmed: floor area not listed, scored lower" } };
+  assert.equal(softCandidateMiss(unknown, NOW), "size unconfirmed, fair only");
+  assert.equal(isSoftCandidate(unknown, NOW), false);
+  assert.equal(softCandidateMiss(row({ score: 60 }), NOW), null, "a known fair size stays a candidate");
+});
+
 test("candidate: each rule that rules a pair out", () => {
   assert.equal(softCandidateMiss(row({ budget: 3_000_000 }), NOW), "has a budget");
   assert.equal(softCandidateMiss(row({ score: 80 }), NOW), "already strong");
@@ -106,7 +113,7 @@ test("candidate: each rule that rules a pair out", () => {
 });
 
 test("candidate: a pair held by the square footage gate is never a candidate", () => {
-  const held: SoftInput = { ...row(), sizeHold: { kind: "verify", text: "Floor area not listed: verify it before sending" } };
+  const held: SoftInput = { ...row(), sizeHold: { kind: "flex", text: "18,000 sq ft is 10% under the 20,000 sq ft or more asked: confirm the client can go smaller before sending" } };
   assert.equal(softCandidateMiss(held, NOW), "held for the square footage check");
   assert.equal(buildSoftAutoMatchAlerts([held], OPTS).alerts.length, 0);
   assert.equal(buildSoftAutoMatchAlerts([row(), { ...held, ask: { ...held.ask, postId: "bbbbbbbbbbbbbbbbbbbbbbbb" }, listingKey: "url:https://1on1realtors.com/property/other" }], OPTS).alerts.length, 1, "the held one is dropped, the other stays");

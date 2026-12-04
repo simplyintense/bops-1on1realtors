@@ -1,4 +1,5 @@
 import { bandOf } from "./automatch.ts";
+import { sizeUnconfirmedMayBeEmailed } from "./size-gate.ts";
 import { demandIdentityOf, isSuppressedSimilarAsk, sameDemandIdentity } from "./demand-identity.ts";
 import { askLine, leadCardId, leadMessage, listingPriceText, waUrlFor, type LeadInput } from "./automatch-leads.ts";
 import { dateAst } from "./ast-time.ts";
@@ -171,7 +172,8 @@ export function digestRows<T extends LeadInput>(rows: readonly T[], statuses: re
 }
 
 /** A strong row (75 and above): what the digest and the strong alerts read. */
-const isStrongRow = (r: LeadInput): boolean => bandOf(r.score) === "strong";
+/** The strong rows the alerts and the digest take. A row whose size is unconfirmed is taken only while it is still strong after the penalty. */
+const isStrongRow = (r: LeadInput): boolean => (r.sizeUnknown ? sizeUnconfirmedMayBeEmailed(bandOf(r.score)) : bandOf(r.score) === "strong");
 
 /** Request/listing keys that folded under a kept digest row, so they can be recorded as suppressed rather than emailed later. */
 export function foldedAlertSiblings<T extends LeadInput>(rows: readonly T[], kept: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): { requestId: string; listingKey: string; listingId?: string }[] {

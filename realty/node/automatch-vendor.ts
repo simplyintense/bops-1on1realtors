@@ -18,8 +18,10 @@ import type { SearchRow } from "./search-store.ts";
  * automatch-client: the offered property is the one listing, and each buyer or request is an ask scored against it. The same rules
  * as everywhere: fitsOurListing decides who is eligible, automatchPairs scores the place and the rest, and FAIR is the cut.
  * CRM client sizes are a firm check here (size-gate.ts): a client's size ask is applied to the offered floor area (`square_feet`, when
- * the offer gives one; without it a sized client is held for verification, never sent). A client who can't take the size is dropped;
- * one who might is held with `size_hold` for the agent, unless the CRM's own confirm says they are flexible.
+ * the offer gives one). A client who can't take the size is dropped; one who might is held with `size_hold` for the agent (a flexible or
+ * kind-of-space hold), unless the CRM's own confirm says they are flexible. An offer with no floor area (or an unclear one) is not held:
+ * the sized client is still matched, scored lower, and carries `size_unconfirmed: true`. Each result list is ordered by score, then
+ * stable-partitioned so the confirmed-size matches come first and the unconfirmed ones after (confirmedSizeFirst).
  * Server to server, proving itself by Authorization: Bearer <BOPS_AUTOMATCH_TOKEN> (automatchAuthReply). Not behind the Google gate
  * (lib/gate.ts). Read only: nothing is written or sent. Client contact details and notes are never read.
  */
@@ -101,7 +103,7 @@ export async function automatchVendor(req: AutomatchVendorRequest, env: Env, o: 
     } else {
       const r = await matchClients(clients, listing, ctx, now);
       crmCandidates = r.candidates;
-      clientMatches = r.ranked.slice(0, limit).map(clientMatchOf);
+      clientMatches = confirmedSizeFirst(r.ranked.slice(0, limit), (m) => !!m.pair.sizeUnknown).map(clientMatchOf);
     }
   }
 
@@ -122,7 +124,7 @@ export async function automatchVendor(req: AutomatchVendorRequest, env: Env, o: 
       const r = await matchDemand(rows, listing, ctx, now);
       whatsappCandidates = r.candidates;
       const publicUrl = publicUrlOf(env);
-      demandMatches = r.ranked.slice(0, limit).map((m) => demandMatchOf(m, publicUrl));
+      demandMatches = confirmedSizeFirst(r.ranked.slice(0, limit), (m) => !!m.pair.sizeUnknown).map((m) => demandMatchOf(m, publicUrl));
     }
   }
 
@@ -299,13 +301,22 @@ async function matchClients(clients: CrmClientDemand[], listing: Listing, ctx: S
       return client ? clientFlexConfirm(client) : undefined;
     },
   });
-  // Best first, so the first pair of each client is its best score across its places.
+  // Best first, so the first pair of each client is its best score across its places. The gate's penalties can lower a pair below
+  // an earlier one, so the order is by score again after the gate (stable: equal scores keep their order).
   const best = new Map<string, { pair: AutomatchPair; lead: Lead }>();
-  for (const pair of gated) {
+  for (const pair of [...gated].sort((a, b) => b.score - a.score)) {
     const lead = owner.get(pair.ask.id);
     if (lead && !best.has(lead.client.id) && pair.score >= FAIR) best.set(lead.client.id, { pair, lead });
   }
   return { candidates: leads.length, ranked: [...best.values()] };
+}
+
+/**
+ * The results with the confirmed-size matches first, then the size-unconfirmed ones; each group keeps its order (a stable partition).
+ * The lists are already ordered by score, so the result is best-first within each group. Pure.
+ */
+export function confirmedSizeFirst<T>(rows: readonly T[], unconfirmed: (row: T) => boolean): T[] {
+  return [...rows.filter((r) => !unconfirmed(r)), ...rows.filter((r) => unconfirmed(r))];
 }
 
 function clientMatchOf({ pair, lead }: { pair: AutomatchPair; lead: Lead }) {
@@ -326,8 +337,10 @@ function clientMatchOf({ pair, lead }: { pair: AutomatchPair; lead: Lead }) {
     reasons: [pair.reason],
     agent_id: c.agentId == null ? null : String(c.agentId),
     status: c.status,
-    // Held for the agent's size check: the hold's sentence. Absent for an un-held match.
+    // Held for the agent's size check (a flexible or kind-of-space hold): the hold's sentence. Absent for an un-held match.
     ...(pair.sizeHold ? { size_hold: pair.sizeHold.text } : {}),
+    // The offer's size can't be compared: the match is scored lower. Absent when the size is confirmed or not asked.
+    ...(pair.sizeUnknown ? { size_unconfirmed: true } : {}),
   };
 }
 
@@ -371,6 +384,8 @@ function demandMatchOf({ pair, row }: { pair: AutomatchPair; row: SearchRow }, p
     bedrooms: row.beds,
     score: pair.score,
     reasons: [pair.reason],
+    // The request's size can't be compared (no request-side gate today, so this is set only when a size gate has flagged the pair).
+    ...(pair.sizeUnknown ? { size_unconfirmed: true } : {}),
     sender_name: row.senderName,
     sender_phone: row.senderPhone || null,
     posted_at: row.firstSentAt || row.lastSentAt || null,
