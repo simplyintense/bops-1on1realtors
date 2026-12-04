@@ -7,6 +7,7 @@ import { channelFromSource, propertyKindFromCrm } from "./taxonomy.ts";
 import { runtimeEnv } from "./env.ts";
 import { listingIsFurnishingFlexible } from "./furnishing.ts";
 import { lotSqftOfListing } from "./size.ts";
+import { currencyOrDefault } from "./money-amount.ts";
 import { listingTypeOfWord } from "./property-category.ts";
 
 /**
@@ -456,7 +457,8 @@ export function listingTitleUnavailable(title: string | null | undefined): boole
   return /\b(?:on\s+hold|under\s+(?:offer|contract)|sold|rented)\b/i.test((title ?? "").replace(STILL_AVAILABLE, " "));
 }
 
-const currencyOf = (v: unknown): Currency => ((str(v) ?? "").toUpperCase() === "USD" ? "USD" : "TTD");
+/** USD or TTD in the CRM's wording ("usd", "US$", "US dollars"); anything else, blank included, is TTD. */
+const currencyOf = (v: unknown): Currency => currencyOrDefault(str(v));
 
 function str(v: unknown): string | null {
   if (typeof v !== "string") return null;
