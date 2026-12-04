@@ -3,11 +3,13 @@ import type { AreaResolver } from "../flow/areas.ts";
 import { askOf, automatchPairs, FAIR, foldSameSenderPairs, requestOf, type AutomatchAsk, type AutomatchPair } from "../flow/automatch.ts";
 import { fitsOurListing, type LiveRequest } from "../flow/live-match.ts";
 import { applySizeGate, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst } from "../flow/size-gate.ts";
+import { askTypeOf, listingTypeOfWord } from "../flow/property-category.ts";
 import { propertyKindFromCrm } from "../flow/taxonomy.ts";
 import type { Listing } from "../flow/source.ts";
+import { normalizeCurrency } from "../flow/money-amount.ts";
 import type { CrmClientDemand } from "../crm.ts";
 import type { AgentReply, Env } from "./agent-search.ts";
-import { AUTOMATCH_MAX_LIMIT, automatchAuthReply, excerptOf, isRegionWord, numberOf, placeWithoutRegion, publicUrlOf, scoringContext, storedRows, type ScoringContext } from "./automatch-client.ts";
+import { AUTOMATCH_MAX_LIMIT, automatchAuthReply, excerptOf, isRegionWord, moneyOf, numberOf, placeWithoutRegion, publicUrlOf, scoringContext, storedRows, type ScoringContext } from "./automatch-client.ts";
 import { sharedCrmSource } from "./crm-shared.ts";
 import { periskopeRoot } from "./periskope-root.ts";
 import type { SearchRow } from "./search-store.ts";
@@ -147,19 +149,13 @@ async function clientsOf(env: Env, o: AutomatchVendorOpts): Promise<CrmClientDem
 
 /* ---------------- the offered property ---------------- */
 
-/** "sale", "buy", "for-sale" are sale; "rent", "for-rent", "lease" are rent; anything else is null. */
-function listingTypeOf(v: unknown): "sale" | "rent" | null {
-  const t = typeof v === "string" ? v.trim().toLowerCase() : "";
-  if (["sale", "for-sale", "buy"].includes(t)) return "sale";
-  if (["rent", "for-rent", "lease"].includes(t)) return "rent";
-  return null;
-}
+/** "sale", "buy", "for-sale", "For Sale" are sale; "rent", "for-rent", "lease", "To Let" are rent; anything else is null. */
+const listingTypeOf = listingTypeOfWord;
 
-/** TTD or USD in any case. Absent or null is TTD; anything else is null. */
+/** TTD or USD in the CRM's wording ("usd", "US$", "TT$"). Absent or null is TTD; anything else, blank included, is null. */
 function currencyOf(v: unknown): "TTD" | "USD" | null {
   if (v == null) return "TTD";
-  const c = typeof v === "string" ? v.trim().toUpperCase() : "";
-  return c === "TTD" || c === "USD" ? c : null;
+  return normalizeCurrency(v);
 }
 
 /**
@@ -175,7 +171,7 @@ function offerOf(b: Record<string, unknown>): Offer | { error: string } {
   const names = [...new Set((list as string[]).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean))];
   if (!names.length) return { error: "location is required." };
 
-  const price = numberOf(b.price);
+  const price = moneyOf(b.price);
   const beds = numberOf(b.bedrooms);
   const baths = numberOf(b.bathrooms);
   const limit = numberOf(b.limit);
@@ -226,7 +222,14 @@ function placesOf(raw: readonly unknown[]): string[] {
   return [...new Set(names.filter(Boolean))];
 }
 
+/** The client's first typed property type, as the CRM has it (lower-case), for the result's property_type. */
 const propertyTypeOf = (c: CrmClientDemand): string | null => (c.propertyTypes[0] ?? "").trim().toLowerCase() || null;
+
+/**
+ * The type the client is matched on: "land" or "commercial" when the types they picked say so ("Office Building", "Warehouse",
+ * "Commercial unit or building"), else their first typed type; null when they picked types of more than one kind (askTypeOf).
+ */
+const matchTypeOf = (c: CrmClientDemand): string | null => askTypeOf(c.propertyTypes);
 
 /**
  * A client who could take the property: active, a buyer or tenant (not a vendor), with an intent that matches the property's
@@ -242,7 +245,7 @@ function leadOf(c: CrmClientDemand, listing: Listing): Lead | null {
     area: null,
     beds: c.bedroomsMin,
     bedsMax: c.bedroomsMax,
-    propertyType: propertyTypeOf(c),
+    propertyType: matchTypeOf(c),
     priceMin: c.budgetMin,
     priceMax: c.budgetMax,
     currency: currencyOf(c.budgetCurrency) ?? "TTD",
@@ -264,7 +267,7 @@ function askOfLead(lead: Lead, place: string, i: number): AutomatchAsk {
     budget: c.budgetMax,
     budgetMin: c.budgetMin,
     currency: currencyOf(c.budgetCurrency) ?? "TTD",
-    type: propertyTypeOf(c),
+    type: matchTypeOf(c),
     listingType: lead.intent,
     lastSeenAt: c.updatedAt ?? "",
     // The client's size ask (floor or lot), when the CRM gives one: the square footage gate reads it.

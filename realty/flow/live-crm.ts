@@ -7,6 +7,8 @@ import { channelFromSource, propertyKindFromCrm } from "./taxonomy.ts";
 import { runtimeEnv } from "./env.ts";
 import { listingIsFurnishingFlexible } from "./furnishing.ts";
 import { lotSqftOfListing } from "./size.ts";
+import { currencyOrDefault } from "./money-amount.ts";
+import { listingTypeOfWord } from "./property-category.ts";
 
 /**
  * The lead flow's CrmSource over the live 1on1 CRM, read-only. Every request goes through Crm.read /
@@ -370,6 +372,8 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
   const propertyKind = propertyKindFromCrm(str(r.listing_type), str(r.property_type)) ?? undefined;
   // The CRM's deal (buy or rent) decides sale or rent when it is set; else the listing_type as it always was.
   let listingType = listingTypeOfDeal(str(r.deal)) ?? listingTypeFromCrm(str(r.listing_type));
+  // Neither the deal nor the listing_type says: the title may ("House for Rent"), when it says one of them.
+  listingType ??= listingTypeFromTitle(str(r.title));
   if (!listingType) {
     // No usable rent/sale type: keep land and commercial (as sale), skip anything else rather than guess.
     if (propertyKind === "land" || propertyKind === "commercial") listingType = "sale";
@@ -416,10 +420,15 @@ function toListing(r: Row, agentId: number, photoCount: number, loc: Row | undef
 }
 
 export function listingTypeFromCrm(v: string | null): ListingType | null {
-  const t = (v ?? "").trim().toLowerCase().replace(/[-_\s]+/g, " ");
-  if (/^(for )?(rent|rental|lease)$/.test(t)) return "rent";
-  if (/^(for )?sale$/.test(t)) return "sale";
-  return null;
+  return listingTypeOfWord(v);
+}
+
+/** A title that says "for rent", "to let" or "for lease" (and not "for sale") is a rent; "for sale" (and not those) a sale; else null. */
+export function listingTypeFromTitle(title: string | null | undefined): ListingType | null {
+  const t = title ?? "";
+  const rent = /\b(?:for|to)\s+(?:rent|let|lease)\b/i.test(t);
+  const sale = /\bfor\s+sale\b/i.test(t);
+  return rent === sale ? null : rent ? "rent" : "sale";
 }
 
 /** The CRM's deal as a listing type: buy is sale, rent is rent; anything else (or null) is null, so listing_type decides. */
@@ -448,7 +457,8 @@ export function listingTitleUnavailable(title: string | null | undefined): boole
   return /\b(?:on\s+hold|under\s+(?:offer|contract)|sold|rented)\b/i.test((title ?? "").replace(STILL_AVAILABLE, " "));
 }
 
-const currencyOf = (v: unknown): Currency => ((str(v) ?? "").toUpperCase() === "USD" ? "USD" : "TTD");
+/** USD or TTD in the CRM's wording ("usd", "US$", "US dollars"); anything else, blank included, is TTD. */
+const currencyOf = (v: unknown): Currency => currencyOrDefault(str(v));
 
 function str(v: unknown): string | null {
   if (typeof v !== "string") return null;

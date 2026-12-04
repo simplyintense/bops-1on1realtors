@@ -478,3 +478,21 @@ test("a refused column tier is not tried again within 10 minutes, and is tried a
     restore();
   }
 });
+
+test("a listing with no listing_type and no deal takes sale or rent from its title when the title says one; else it is skipped as before", async () => {
+  const restore = offline();
+  try {
+    const properties = [
+      { id: 201, title: "Rosalino Street, Woodbrook - House for Rent", price: 30000, currency: "TTD", listing_type: "", deal: null, property_type: "Residential", city: "Port of Spain", neighborhood: "Woodbrook", status: "active" },
+      { id: 202, title: "Maraval, 3 bed house for sale", price: 2500000, currency: "TTD", listing_type: null, property_type: "Residential", city: "Maraval", status: "active" },
+      { id: 203, title: "House for sale or for rent, Cascade", price: 1, currency: "TTD", listing_type: "", property_type: "Residential", city: "Cascade", status: "active" },
+      { id: 204, title: "Fairway Greens, Trincity", price: 5600000, currency: "TTD", listing_type: "", property_type: "", city: "Trincity", status: "active" },
+      { id: 205, title: "Warehouse for lease, Chaguanas", price: 20000, currency: "TTD", listing_type: "", property_type: "Commercial", city: "Chaguanas", status: "active" },
+    ];
+    const { fetcher } = fakeCrm({ tables: { ...TABLES, properties } });
+    const listings = await crmSourceFromEnv(ENV, fetcher).listings();
+    assert.deepEqual(listings.map((l) => [l.id, l.listingType]), [["201", "rent"], ["202", "sale"], ["205", "rent"]]);
+  } finally {
+    restore();
+  }
+});

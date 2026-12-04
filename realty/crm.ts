@@ -216,7 +216,7 @@ const CLIENT_LEGACY_SIZE_COLUMN = "square_feet_min";
 const COLUMN_RETRY_MS = 10 * 60_000;
 
 /** A CRM row as a CrmClientDemand. Numbers that PostgREST sends as text are read as numbers; anything else is null. */
-function demandOf(r: Record<string, unknown>): CrmClientDemand {
+export function demandOf(r: Record<string, unknown>): CrmClientDemand {
   const text = (v: unknown) => (typeof v === "string" ? v : null);
   return {
     id: String(r.id),
@@ -226,11 +226,11 @@ function demandOf(r: Record<string, unknown>): CrmClientDemand {
     isPurchaser: r.is_purchaser === true,
     isVendor: r.is_vendor === true,
     listingType: (r.listing_type as string) ?? null,
-    budgetMin: numberOrNull(r.budget_min),
-    budgetMax: numberOrNull(r.budget_max),
+    budgetMin: figureOrNull(r.budget_min),
+    budgetMax: figureOrNull(r.budget_max),
     budgetCurrency: (r.budget_currency as string) ?? null,
-    bedroomsMin: numberOrNull(r.bedrooms_min),
-    bedroomsMax: numberOrNull(r.bedrooms_max),
+    bedroomsMin: figureOrNull(r.bedrooms_min),
+    bedroomsMax: figureOrNull(r.bedrooms_max),
     preferredLocations: Array.isArray(r.preferred_locations) ? r.preferred_locations : [],
     propertyTypes: Array.isArray(r.property_types) ? r.property_types.filter((t): t is string => typeof t === "string") : [],
     updatedAt: (r.updated_at as string) ?? null,
@@ -243,6 +243,15 @@ function demandOf(r: Record<string, unknown>): CrmClientDemand {
     sizeFlexibleAt: text(r.size_flexible_confirmed_at),
     squareFeetMin: numberOrNull(r.square_feet_min),
   };
+}
+
+/**
+ * A budget or bedroom figure a client really asked for: more than zero. The CRM stores 0 and negatives for "no figure" (prod has a
+ * budget_max of 0 and bedrooms_min of 0, -1 and -2), and read as figures they say "nothing costs this little" and "at most 1 bedroom".
+ */
+function figureOrNull(v: unknown): number | null {
+  const n = numberOrNull(v);
+  return n != null && n > 0 ? n : null;
 }
 
 function numberOrNull(v: unknown): number | null {

@@ -1,4 +1,5 @@
 import type { Inquiry, Lead, ListingType } from "./engine.ts";
+import { propertyCategoryOf } from "./property-category.ts";
 import type { Listing } from "./source.ts";
 
 /**
@@ -9,8 +10,6 @@ import type { Listing } from "./source.ts";
 export type PropertyKind = "rental" | "residential_sale" | "land" | "commercial";
 export type EnquiryChannel = "whatsapp" | "facebook" | "instagram" | "website" | "phone" | "referral";
 
-const LAND = /\b(land|lots?|acres?|acreage|parcels?)\b/i;
-const COMMERCIAL = /\b(commercial|offices?|warehouses?|retail|industrial|shops?)\b/i;
 const RENT = /^(for[- ]?rent|rent|rental)$/i;
 const SALE = /\b(sale|sell|selling)\b/i;
 
@@ -19,9 +18,8 @@ const SALE = /\b(sale|sell|selling)\b/i;
  * Returns null when neither says anything (no listing type, or one that is neither rent nor sale-like).
  */
 export function propertyKindFromCrm(listingType: string | null | undefined, propertyType: string | null | undefined): PropertyKind | null {
-  const type = propertyType ?? "";
-  if (LAND.test(type)) return "land";
-  if (COMMERCIAL.test(type)) return "commercial";
+  const category = propertyCategoryOf(propertyType);
+  if (category === "land" || category === "commercial") return category;
   const lt = (listingType ?? "").trim();
   if (RENT.test(lt)) return "rental";
   if (SALE.test(lt)) return "residential_sale";

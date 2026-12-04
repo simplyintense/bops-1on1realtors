@@ -10,6 +10,7 @@ import { parseMatch, type MatchItem } from "./recommendations.ts";
 import { followUpsOf, isHidden, listingKey, unavailableListingKeys, type FollowUp, type StatusRow } from "./match-status.ts";
 import type { Listing } from "./source.ts";
 import { jsonHits, readOnlyCall, timedOut } from "./requests.ts";
+import { marketTypeOf, propertyCategoryOf } from "./property-category.ts";
 
 /**
  * Real-time matching for a buyer request that arrives from the agents' WhatsApp group (Periskope intake,
@@ -119,13 +120,13 @@ export const PRICE_BAND = 0.2;
 
 type Category = "land" | "commercial" | "residential";
 /**
- * Land or commercial when named; any other named type is residential. A typeless ask that still
- * names bedrooms is treated as residential (it will not match a commercial listing). A typeless
- * ask with no bedroom count stays unknown and is not kind-checked.
+ * The category of the type asked: land or commercial when the type's words say so ("Land/Lot", "Office Building", "Commercial unit
+ * or building", "Warehouse"), any other named type residential (property-category.ts, as the CRM reads it). A typeless ask that
+ * still names bedrooms is treated as residential (it will not match a commercial listing). A typeless ask with no bedroom count
+ * stays unknown and is not kind-checked.
  */
 export const categoryOfRequest = (t: string | null, beds?: number | null): Category | null => {
-  if (t === "land" || t === "commercial") return t;
-  if (t) return "residential";
+  if (t?.trim()) return propertyCategoryOf(t);
   if (beds != null && beds > 0) return "residential";
   return null;
 };
@@ -403,7 +404,7 @@ export function liveBuyerArgs(r: LiveRequest, ref: string, postedAt: string): Re
   if (r.priceMax !== null) buyer.price_max = r.priceMax;
   if (r.currency) buyer.currency = r.currency;
   if (r.beds !== null) buyer.beds_min = r.beds;
-  if (r.propertyType) buyer.property_type = MARKET_TYPES[r.propertyType] ?? r.propertyType;
+  if (r.propertyType) buyer.property_type = MARKET_TYPES[r.propertyType] ?? marketTypeOf(r.propertyType) ?? r.propertyType;
   return { buyer, limit: LIVE_LIMIT };
 }
 
