@@ -1,6 +1,6 @@
 import { agentIdOf } from "./automatch-scope.ts";
 import { askLine, isStale, leadCardId, type LeadInput } from "./automatch-leads.ts";
-import type { AlertSentRow } from "./automatch-alert.ts";
+import { isEmailedAlertRow, type AlertSentRow } from "./automatch-alert.ts";
 import { shortListingTitle } from "./listing-title.ts";
 import { REASON_LABEL, STATUS_LABEL, followUpsOf, type FollowUp, type StatusRow } from "./match-status.ts";
 
@@ -54,7 +54,7 @@ export type HoldingAgentAlert = {
 export function firstSentByKey(rows: readonly AlertSentRow[]): AlertSentRow[] {
   const map = new Map<string, AlertSentRow>();
   for (const r of rows) {
-    if (r.kind !== "sent") continue;
+    if (!isEmailedAlertRow(r)) continue;
     const k = `${r.requestId}|${r.listingKey}`;
     const prev = map.get(k);
     if (!prev || Date.parse(r.at) < Date.parse(prev.at) || (Date.parse(r.at) === Date.parse(prev.at) && r.requestId < prev.requestId)) {

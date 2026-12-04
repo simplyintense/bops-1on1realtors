@@ -1,4 +1,4 @@
-import type { AlertSentRow } from "./automatch-alert.ts";
+import { isEmailedAlertRow, type AlertSentRow } from "./automatch-alert.ts";
 import { ourListingKey } from "./agent-feedback.ts";
 import { FAIR, STRONG, bandOf, requestOf, type AutomatchAsk } from "./automatch.ts";
 import { askLine, canSeeLead, leadCardId, type LeadInput } from "./automatch-leads.ts";
@@ -116,7 +116,8 @@ function fitReason(ask: AutomatchAsk, l: Listing): PreviouslyReasonCode {
 export function previouslyEmailed(o: PreviouslyInput): PreviouslyEmailedRow[] {
   const sentFirst = new Map<string, AlertSentRow>();
   for (const r of o.sent) {
-    if (r.kind !== "sent") continue;
+    // A skip-reason row is kind "sent" too, but nothing was emailed for it, so it is not listed as an alert that went out.
+    if (!isEmailedAlertRow(r)) continue;
     const k = `${r.requestId}|${r.listingKey}`;
     const prev = sentFirst.get(k);
     if (!prev || Date.parse(r.at) < Date.parse(prev.at)) sentFirst.set(k, r);

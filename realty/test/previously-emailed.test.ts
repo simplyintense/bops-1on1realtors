@@ -80,6 +80,11 @@ test("suppressed alerts never went out, so they are not listed", () => {
   assert.deepEqual(run({ sent: [{ ...SENT(LISTING()), kind: "suppressed" }] }), []);
 });
 
+test("a skip-reason row is kind sent but nothing was emailed, so it is not listed as an alert that went out", () => {
+  assert.equal(run({ sent: [SENT(LISTING())] }).length, 1, "a real sent row is listed");
+  assert.deepEqual(run({ sent: [{ ...SENT(LISTING()), reason: "not approved for catch-up" }] }), []);
+});
+
 test("the pair fell to fair: still on file, with the score and the 75 it needs", () => {
   const [r] = run({ pair: { score: 62 } });
   assert.equal(r.reasonCode, "now-fair");

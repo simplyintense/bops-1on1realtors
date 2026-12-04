@@ -1,5 +1,6 @@
 import { deskAdminAllowed, ownerAllowed } from "../../lib/gate.ts";
-import { leadsView, sentAlertKeys, type LeadsView } from "../flow/automatch-leads.ts";
+import { emailedAlertMatch } from "../flow/automatch-alert.ts";
+import { leadsView, type LeadsView } from "../flow/automatch-leads.ts";
 import { agentIdOf, parseOwnerAgentFilter } from "../flow/automatch-scope.ts";
 import { runtimeEnv } from "../flow/env.ts";
 import { bandOf } from "../flow/automatch.ts";
@@ -62,7 +63,7 @@ async function loadAutomatchWithLeads(o: LeadOptions): Promise<{ owner: boolean 
     now,
     showHidden: o.showHidden,
     attention: o.attention,
-    alerted: sentAlertKeys(store.automatchAlertSentRows()),
+    alerted: emailedAlertMatch(store.automatchAlertSentRows()),
   });
   // Alerts that went out and whose match is no longer an active strong one, with why. Display only: nothing here sends.
   const previously = previouslyEmailed({

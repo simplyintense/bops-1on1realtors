@@ -9,6 +9,7 @@ import {
   alertFromHeader,
   alertReplyTo,
   flagOn,
+  isEmailedAlertRow,
   matchFitText,
   parseAddressList,
   type AlertInput,
@@ -204,7 +205,7 @@ export function dailySummaryDue(
   return clock >= (o.at ?? SUMMARY_AT_DEFAULT);
 }
 
-/** Sent-kind rows whose `at` falls in the 24 hours ending at `now`, oldest first. */
+/** Rows that were actually emailed (isEmailedAlertRow) whose `at` falls in the 24 hours ending at `now`, oldest first. */
 export function sentRowsInWindow(
   rows: readonly AlertSentRow[],
   now: Date,
@@ -213,7 +214,7 @@ export function sentRowsInWindow(
   const end = now.getTime();
   const start = end - windowMs;
   return rows
-    .filter((r) => r.kind === "sent")
+    .filter(isEmailedAlertRow)
     .filter((r) => {
       const t = Date.parse(r.at);
       return Number.isFinite(t) && t >= start && t <= end;

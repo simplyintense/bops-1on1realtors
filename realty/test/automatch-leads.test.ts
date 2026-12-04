@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { GATE_COOKIE, gateConfig, makeSession } from "../../lib/gate.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { matchedAt, isStale, LEAD_STALE_MS, leadCardId, leadMessage, leadsView, canSeeLead, firstNameOf, isCompanyName, waUrlFor, askLine, needsAttentionOf, groupLeadCards, sentAlertKeys, type LeadInput, type MatchSeenRow } from "../flow/automatch-leads.ts";
+import { matchedAt, isStale, LEAD_STALE_MS, leadCardId, leadMessage, leadsView, canSeeLead, firstNameOf, isCompanyName, waUrlFor, askLine, needsAttentionOf, groupLeadCards, type LeadInput, type MatchSeenRow } from "../flow/automatch-leads.ts";
+import { emailedAlertMatch, type AlertSentRow } from "../flow/automatch-alert.ts";
 import { shortListingTitle, listingTypeWord } from "../flow/listing-title.ts";
 import { applyStatus, isHidden, MATCH_STATUSES, parseStatusPost, STATUS_LABEL, type StatusRow } from "../flow/match-status.ts";
 import type { CrmSeam, SeamAgent } from "../flow/crm-seam.ts";
@@ -381,18 +382,17 @@ test("the card carries the stale label from the rule; the clock is the later of 
   assert.equal(recentAsk.cards[0].matchedAt, LEAD().ask.lastSeenAt, "a fresher ask than its first sighting counts from its last seen");
 });
 
-test("needs attention is an alert that was sent and still has no outcome; Stale is unchanged; the count stays when the filter is off", () => {
+test("needs attention is an alert that was emailed and still has no outcome; Stale is unchanged; the count stays when the filter is off", () => {
   const other = "url:https://x.example/b";
   const rows = [LEAD(), LEAD({ listingKey: other, listing: { ...LEAD().listing, url: "https://x.example/b", title: "B" } })];
-  const alerted = sentAlertKeys([
-    { requestId: RID, listingKey: KEY, kind: "sent" },
-    { requestId: RID, listingKey: other, kind: "suppressed" },
+  const alerted = emailedAlertMatch([
+    { requestId: RID, listingKey: KEY, kind: "sent", at: SENT_AT },
+    { requestId: RID, listingKey: other, kind: "suppressed", at: SENT_AT },
   ]);
-  assert.deepEqual([...alerted], [`${RID}|${KEY}`]);
-  assert.equal(needsAttentionOf(RID, KEY, null, alerted), true);
-  assert.equal(needsAttentionOf(RID, other, null, alerted), false, "a suppressed alert is not attention");
+  assert.equal(needsAttentionOf({ requestId: RID, listingKey: KEY }, null, alerted), true);
+  assert.equal(needsAttentionOf({ requestId: RID, listingKey: other }, null, alerted), false, "a suppressed alert is not attention");
   const contacted = { status: "contacted" as const, by: DANA, at: NOW.toISOString() };
-  assert.equal(needsAttentionOf(RID, KEY, contacted, alerted), false);
+  assert.equal(needsAttentionOf({ requestId: RID, listingKey: KEY }, contacted, alerted), false);
 
   const base = { owner: true, agentId: null, statuses: [] as StatusRow[], firstSeen: [], now: NOW, alerted };
   const all = leadsView(rows, base);
@@ -431,7 +431,7 @@ test("a folded repost's mark counts for the card: the representative's first, el
   assert.equal(folded.cards[0].asked, 2);
   const both = leadsView([row], { ...base, statuses: [{ requestId: RID, listingKey: KEY, status: "viewing-booked", by: DANA, at: NOW.toISOString() }, { requestId: FOLDED, listingKey: KEY, ...contacted }] });
   assert.equal(both.cards[0].follow?.status, "viewing-booked", "the representative's own status wins");
-  const alerted = new Set([`${FOLDED}|${KEY}`]);
+  const alerted = emailedAlertMatch([{ requestId: FOLDED, listingKey: KEY, kind: "sent", at: SENT_AT }]);
   const attention = leadsView([row], { ...base, statuses: [], alerted, attention: true });
   assert.equal(attention.cards.length, 1, "an alert under a folded post is attention for the row");
   assert.equal(attention.attention, 1);
@@ -439,6 +439,48 @@ test("a folded repost's mark counts for the card: the representative's first, el
   assert.equal(cleared.cards.length, 0, "a mark under the folded post clears it");
   assert.equal(cleared.attention, 0);
   assert.equal(leadsView([LEAD()], { ...base, statuses: [] }).cards[0].asked, 1, "no folded count is one ask");
+});
+
+/* The Desk badge: an alert counts only if it was emailed, matched by key or by the CRM listing id (the sent log's rule). */
+const SENT_AT = "2026-11-14T09:00:00.000Z";
+const OLD_URL = "url:https://1on1realtors.com/property/third-urban-old";
+const TITLE_KEY = "title:THIRD URBAN|Our agency";
+const SKIP = "not approved for catch-up";
+const badged = (sent: AlertSentRow[], lead: LeadInput): number =>
+  leadsView([lead], { owner: true, agentId: null, statuses: [], firstSeen: [], now: NOW, alerted: emailedAlertMatch(sent) }).attention;
+
+test("the badge by CRM listing id: a sent row keyed by an old url badges the card under its new url, and the card under a title key", () => {
+  const sent: AlertSentRow[] = [{ requestId: RID, listingKey: OLD_URL, listingId: "1179", at: SENT_AT, kind: "sent" }];
+  assert.equal(badged(sent, LEAD({}, {}, { id: "1179" })), 1, "same CRM id, new url");
+  assert.equal(badged(sent, LEAD({ listingKey: TITLE_KEY }, {}, { id: "1179", url: null })), 1, "same CRM id, title key");
+});
+
+test("the badge by CRM listing id: a sent row with a listing id badges a card whose listing key is a different url or title", () => {
+  const sent: AlertSentRow[] = [{ requestId: RID, listingKey: TITLE_KEY, listingId: "1179", at: SENT_AT, kind: "sent" }];
+  assert.equal(badged(sent, LEAD({}, {}, { id: "1179" })), 1, "the card's url is the same listing");
+  assert.equal(badged(sent, LEAD({}, {}, { id: "2000" })), 0, "another CRM id is another listing");
+  assert.equal(badged([{ requestId: RID, listingKey: OLD_URL, listingId: "1179", at: SENT_AT, kind: "sent" }], LEAD({}, {}, { id: "2000" })), 0);
+});
+
+test("a row with no CRM id still matches by its listing key, and an older url key carries its id", () => {
+  assert.equal(badged([{ requestId: RID, listingKey: KEY, at: SENT_AT, kind: "sent" }], LEAD()), 1, "same key, no ids");
+  assert.equal(badged([{ requestId: RID, listingKey: KEY, at: SENT_AT, kind: "sent" }], LEAD({ listingKey: TITLE_KEY }, {}, { url: null })), 0, "no id and another key");
+  assert.equal(badged([{ requestId: RID, listingKey: `${OLD_URL}-1179`, at: SENT_AT, kind: "sent" }], LEAD({}, {}, { id: "1179" })), 1, "the id in the old url key");
+});
+
+test("a suppressed row, and a sent row with a skip reason, are not alerted (even with the same listing id)", () => {
+  const card = LEAD({}, {}, { id: "1179" });
+  assert.equal(badged([{ requestId: RID, listingKey: KEY, listingId: "1179", at: SENT_AT, kind: "suppressed" }], card), 0);
+  assert.equal(badged([{ requestId: RID, listingKey: KEY, at: SENT_AT, kind: "sent", reason: SKIP }], card), 0);
+  assert.equal(badged([{ requestId: RID, listingKey: KEY, listingId: "1179", at: SENT_AT, kind: "sent", reason: SKIP }], card), 0);
+  assert.equal(badged([{ requestId: RID, listingKey: KEY, at: SENT_AT, kind: "sent" }], card), 1, "a sent row with no reason is alerted");
+});
+
+test("folded post ids still count for the badge, and a skip-reason row under a folded post does not", () => {
+  const FOLDED = "eeeeeeeeeeeeeeeeeeeeeeee";
+  const row = LEAD({ foldedPostIds: [RID, FOLDED], asked: 2 }, {}, { id: "1179" });
+  assert.equal(badged([{ requestId: FOLDED, listingKey: OLD_URL, listingId: "1179", at: SENT_AT, kind: "sent" }], row), 1);
+  assert.equal(badged([{ requestId: FOLDED, listingKey: KEY, at: SENT_AT, kind: "sent", reason: SKIP }], row), 0);
 });
 
 test("the desk's groups: one ask on four of one agent's listings is one group of four; another agent's listing for it is its own group", () => {

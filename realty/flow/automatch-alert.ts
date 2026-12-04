@@ -751,8 +751,18 @@ export function alertTextFromHtml(html: string): string {
 
 export type AlertSentKind = "sent" | "suppressed";
 
-/** A persisted key so each match is emailed at most once (realty store: automatch-alert-sent.jsonl). */
-export type AlertSentRow = { requestId: string; listingKey: string; listingId?: string; at: string; kind: AlertSentKind };
+/**
+ * A persisted key so each match is emailed at most once (realty store: automatch-alert-sent.jsonl). A `reason` marks a row
+ * written as "sent" that was never emailed (say "not approved for catch-up"): the planners still treat it as handled, so it is
+ * never sent, but the display reads isEmailedAlertRow.
+ */
+export type AlertSentRow = { requestId: string; listingKey: string; listingId?: string; at: string; kind: AlertSentKind; reason?: string };
+
+/**
+ * Whether the record says an email went out: kind "sent" with no skip reason. The badge, the previously-emailed list and the
+ * daily summary read this. The planners (planAlertDispatch, planOneShotSend) keep using kind alone, so a skip row stays handled.
+ */
+export const isEmailedAlertRow = (r: Pick<AlertSentRow, "kind" | "reason">): boolean => r.kind === "sent" && !r.reason;
 
 export const alertKey = (r: { requestId: string; listingKey: string }): string => `${r.requestId}|${r.listingKey}`;
 
@@ -793,6 +803,16 @@ export function handlingRows<T extends { requestId: string; listingKey: string; 
   const found = ids.map((id) => idx.byKey.get(alertKey({ requestId: id, listingKey: a.listingKey }))).filter((r): r is T => r != null);
   if (a.listingId) for (const id of ids) found.push(...(idx.byListing.get(`${id}|${a.listingId}`) ?? []));
   return found;
+}
+
+/**
+ * "Was an alert for this pair actually emailed?" for the Desk badge. It looks only at the emailed rows (isEmailedAlertRow) and
+ * matches the way the sent log and the alert dedupe do (handlingRows): by key, and by the CRM listing id when the pair has one,
+ * under any folded post id. So a listing whose url came or went still badges.
+ */
+export function emailedAlertMatch(rows: readonly AlertSentRow[]): (a: { requestId: string; listingKey: string; listingId?: string; foldedPostIds?: string[] }) => boolean {
+  const idx = indexAlertRows(rows.filter(isEmailedAlertRow));
+  return (a) => handlingRows(a, idx).length > 0;
 }
 
 /** The persisted record that handles an alert: a sent record wins over a suppressed one. See handlingRows. */
