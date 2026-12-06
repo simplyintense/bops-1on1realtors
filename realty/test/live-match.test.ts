@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SAMPLE_CHAT, SAMPLE_MESSAGES, sampleEnvelope } from "../fixtures/whatsapp-samples.ts";
 import { NOT_CONNECTED } from "../flow/crm-seam.ts";
-import { digestOf, liveBuyerArgs, liveDesk, liveRequestOf, matchOnArrival, requestLabel } from "../flow/live-match.ts";
+import { digestOf, fitsOurListing, liveBuyerArgs, liveDesk, liveRequestOf, matchOnArrival, PRICE_BAND, requestLabel, type LiveRequest } from "../flow/live-match.ts";
+import { ttdValue } from "../flow/fx.ts";
+import type { Listing } from "../flow/source.ts";
 import { interpret } from "../flow/periskope.ts";
 import { parseMatch, slugTitle } from "../flow/recommendations.ts";
 import { GATE_COOKIE, gateConfig, makeSession } from "../../lib/gate.ts";
@@ -239,4 +241,63 @@ test("a real Match has no title: the listing page's slug is used, then listing_r
   assert.equal(m?.item.title, "remax:002022090047");
   const n = parseMatch({ listing_ref: "mybunchofkeys:1", reason: "in Westmoorings", recommended_contact: { url: "https://mybunchofkeys.com/property/west-park-villas-townhouse-for-rent/" }, route_to: "unassigned" });
   assert.equal(n?.item.title, "West park villas townhouse for rent");
+});
+
+/* ---------------- the price band (PRICE_BAND): 30% either way ---------------- */
+
+const BAND_LISTING = (over: Partial<Listing>): Listing => ({
+  id: "band-1",
+  title: "Test flat, Westmoorings",
+  listingType: "rent",
+  area: "Westmoorings",
+  price: 9_000,
+  currency: "TTD",
+  beds: 2,
+  baths: 1,
+  agentId: 7,
+  status: "active",
+  url: "https://1on1realtors.com/property/test-flat-westmoorings",
+  ...over,
+});
+
+test("the price band is 30% either way: a TTD rent fits 29% under and 29% over, and not 31% under or 31% over; exactly at budget fits", () => {
+  assert.equal(PRICE_BAND, 0.3);
+  const rent: LiveRequest = { intent: "rent", area: "Westmoorings", beds: 2, propertyType: "apartment", priceMin: null, priceMax: 9_000, currency: "TTD", monthly: true };
+  const rentFits = (price: number) => fitsOurListing(rent, BAND_LISTING({ price }));
+  assert.equal(rentFits(9_000), true, "exactly at budget");
+  assert.equal(rentFits(8_000), true, "under budget");
+  assert.equal(rentFits(6_390), true, "29% under");
+  assert.equal(rentFits(6_210), false, "31% under");
+  assert.equal(rentFits(11_610), true, "29% over");
+  assert.equal(rentFits(11_790), false, "31% over");
+});
+
+test("the price band for a TTD sale: 29% under and 29% over fit; 31% under and 31% over do not", () => {
+  const sale: LiveRequest = { intent: "buy", area: "Westmoorings", beds: 3, propertyType: "house", priceMin: null, priceMax: 2_000_000, currency: "TTD", monthly: false };
+  const saleFits = (price: number) => fitsOurListing(sale, BAND_LISTING({ listingType: "sale", beds: 3, title: "House, Westmoorings", price }));
+  assert.equal(saleFits(2_000_000), true, "exactly at budget");
+  assert.equal(saleFits(1_420_000), true, "29% under");
+  assert.equal(saleFits(1_380_000), false, "31% under");
+  assert.equal(saleFits(2_580_000), true, "29% over");
+  assert.equal(saleFits(2_620_000), false, "31% over");
+});
+
+test("a range budget: 29% under the floor and 29% over the ceiling fit; 31% under the floor and 31% over the ceiling do not", () => {
+  const range: LiveRequest = { intent: "rent", area: "Westmoorings", beds: 2, propertyType: "apartment", priceMin: 8_000, priceMax: 10_000, currency: "TTD", monthly: true };
+  const fits = (price: number) => fitsOurListing(range, BAND_LISTING({ price }));
+  assert.equal(fits(8_000), true, "the floor");
+  assert.equal(fits(10_000), true, "the ceiling");
+  assert.equal(fits(5_680), true, "29% under the floor");
+  assert.equal(fits(5_520), false, "31% under the floor");
+  assert.equal(fits(12_900), true, "29% over the ceiling");
+  assert.equal(fits(13_100), false, "31% over the ceiling");
+});
+
+test("a USD ask is read in TT$ (its equivalent at the fixed rate): 29% over the equivalent fits, 31% over does not", () => {
+  const budgetTtd = ttdValue(300_000, "USD");
+  const usd: LiveRequest = { intent: "rent", area: "Westmoorings", beds: 2, propertyType: "apartment", priceMin: null, priceMax: 300_000, currency: "USD", monthly: true };
+  const fits = (price: number) => fitsOurListing(usd, BAND_LISTING({ price, currency: "TTD" }));
+  assert.equal(fits(Math.round(budgetTtd)), true, "at the equivalent");
+  assert.equal(fits(Math.round(budgetTtd * 1.29)), true, "29% over the equivalent");
+  assert.equal(fits(Math.round(budgetTtd * 1.31)), false, "31% over the equivalent");
 });

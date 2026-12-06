@@ -162,6 +162,38 @@ test("the guide describes features, style and deal", () => {
   assert.equal(g.maxPoints, 100, "features is optional and not in the 100");
 });
 
+test("the Budget copy says 30% both ways: full at or under the budget, up to 30% under still matched, a straight line to 0 at 30% over, more than 30% either way not matched", () => {
+  const g = howItScoresGuide();
+  assert.equal(g.priceBandPercent, 30, "the band is derived from PRICE_BAND");
+  const price = g.factors.find((f) => f.id === "price")!;
+  assert.match(price.detail, /at or under the budget \(or anywhere inside a range\) scores 25 points/);
+  assert.match(price.detail, /up to 30% under the budget \(or under a range's floor\) is still matched/);
+  assert.match(price.detail, /falling in a straight line to 0 at 30% under/);
+  assert.match(price.detail, /Over the budget the score falls in a straight line to 0 at 30% over/);
+  assert.match(price.detail, /A listing more than 30% over, or more than 30% under, is not matched/);
+  assert.match(price.detail, /A missing price or budget, or a floor with no ceiling, scores 0\./);
+  assert.match(price.detail, /A bare \$ is TT dollars; amounts marked US or USD are US dollars\. Money is compared in TT dollars\./);
+  assert.equal(price.detail.includes("20%"), false, "no 20% left in the budget copy");
+});
+
+test("the Square footage copy names the stated maximum and the 3 times rule, and keeps the 75% and hold sentences", () => {
+  const sq = howItScoresGuide().noPenalty.find((s) => s.startsWith("Square footage is a check"));
+  assert.ok(sq, "the square footage line is in the guide");
+  assert.match(sq, /A listing bigger than a maximum the client stated \("up to X", "no more than X", or the top of a range\) is left out\./);
+  assert.match(sq, /When the request gives no budget, a listing bigger than 3 times the size asked is left out\./);
+  assert.match(sq, /Otherwise a bigger listing is not left out for its size, and the budget check still applies\./);
+  assert.match(sq, /below 75% of the least asked/, "the 75% line is kept");
+  assert.match(sq, /held until the agent confirms the client can go smaller/, "the hold sentence is kept");
+});
+
+test("the Budget and Square footage copy and the whole guide never use a banned word (CC, BCC, Miles, Bops, Periskope, group, finished, unfinished)", () => {
+  const banned = /\b(cc|bcc|miles|bops|periskope|groups?|finished|unfinished)\b/i;
+  const g = howItScoresGuide();
+  const copy = [g.factors.find((f) => f.id === "price")!.detail, g.noPenalty.find((s) => s.startsWith("Square footage is a check")) ?? ""];
+  for (const s of copy) assert.equal(banned.test(s), false, s);
+  assert.equal(banned.test(JSON.stringify(g)), false, "the whole guide");
+});
+
 test("the guide and the page never name internal systems", () => {
   const banned = /bops|periskope|\bfly\b|supabase|internal host|miles|\bgroups?\b|\bcc\b|\bbcc\b/i;
   const g = JSON.stringify(howItScoresGuide());

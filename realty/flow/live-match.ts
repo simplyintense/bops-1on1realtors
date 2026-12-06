@@ -115,8 +115,11 @@ export function liveCards(rows: readonly LiveEntry[], limit = 10, o: CardOptions
 /* ---------------- Our own listings ---------------- */
 
 export const OUR_AGENCY = "1on1 Realtors";
-/** The market's price band: a listing's price within 20% of the budget. */
-export const PRICE_BAND = 0.2;
+/**
+ * The price band, both ways: a listing's price within 30% of the budget (from 30% under the least to 30% over the most; a single figure
+ * is both). Used by fitsOurListing (eligibility) and by Auto-Match's price points (automatch.ts scorePair). The lot band is its own (LOT_BAND).
+ */
+export const PRICE_BAND = 0.3;
 
 type Category = "land" | "commercial" | "residential";
 /**
@@ -166,11 +169,12 @@ export const categoryOfListing = (l: Listing): Category => {
 
 /**
  * Our active CRM listings that fit the request, by the market's co-broke rules with no scoring: sale vs rent; same or a
- * nearby area (same-area or neighbour tier, same island; same region alone isn't nearby); price within 20% of the budget
- * either way (from 20% under the least to 20% over the most; a single figure is both; a least alone is an unknown budget, no check) in
+ * nearby area (same-area or neighbour tier, same island; same region alone isn't nearby); price within 30% of the budget
+ * either way (from 30% under the least to 30% over the most; a single figure is both; a least alone is an unknown budget, no check) in
  * the same currency; the beds rule (bedsFit); and the same kind of place (land, commercial or residential). A field the
  * listing doesn't give (no price, no beds) can't be checked, so it passes, as on the market. Same area first, then
  * nearby, then the price closest to the budget. Never throws: an area that can't be resolved only matches its own name.
+ * The price rule is PRICE_BAND: within 30% of the budget either way (from 30% under the least to 30% over the most).
  */
 const gap = (price: number, budget: number) => (price ? Math.abs(price - budget) : Infinity);
 /** The request's budget in TTD (its top figure, or its only one), 0 when it gives none. */
@@ -225,13 +229,13 @@ export function bedsFit(r: Pick<LiveRequest, "beds" | "bedsMax">, beds: number):
 
 /**
  * One of our listings against the request, on the rules that don't need the area: active, sale vs rent, the same kind of
- * place, price within PRICE_BAND of the budget in the same currency, and bedsFit. A field the listing doesn't give
+ * place, price within PRICE_BAND (30%) of the budget in the same currency, and bedsFit. A field the listing doesn't give
  * (no price, no beds) can't be checked, so it passes. Shared by matchOurListings and automatch.ts.
  */
 export function fitsOurListing(r: LiveRequest, l: Listing): boolean {
   const type = r.intent === "rent" ? "rent" : "sale";
   const cat = categoryOfRequest(r.propertyType, r.beds);
-  // A least with no most is an unknown budget: no price check. A single figure is both (its band runs 20% either side of it).
+  // A least with no most is an unknown budget: no price check. A single figure is both (its band runs 30% either side of it).
   const top = r.priceMax;
   const bottom = top === null ? null : (r.priceMin ?? top);
   const cp = listingTtd(l);

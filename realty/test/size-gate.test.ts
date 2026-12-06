@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askOf, bandOf, FAIR, reapplyPenalties, totalScore, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, nearMissFloor, type NearMiss, SIZE_ABOUT, SIZE_FLEX, SIZE_IS_FROM_NOTE, SIZE_NEAR_MISS, SIZE_OUT_PENALTY, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
+import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, nearMissFloor, type NearMiss, SIZE_ABOUT, SIZE_FLEX, SIZE_IS_FROM_NOTE, SIZE_NEAR_MISS, SIZE_NO_BUDGET_CAP, SIZE_OUT_PENALTY, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -97,26 +97,26 @@ test("Wendy's example, rent and sale: about 20,000 sq ft warehouse, floor area, 
   }
 });
 
-test("a range asked, 10,000 to 25,000 sq ft: 9,800 fits, 8,000 held, 7,000 out, 25,000 and 31,000 fit, 32,000 out", () => {
+test("a range asked, 10,000 to 25,000 sq ft: 9,800 fits, 8,000 held, 7,000 out, 25,000 fits, 26,000 and 32,000 out (a stated maximum is a hard limit)", () => {
   const ask = { floor: FLOOR(10_000, 25_000) };
   const at = (sqft: number) => bandOfGate(ask, WAREHOUSE({ squareFeet: `${sqft} sq ft` }));
   assert.equal(at(9_800), "fits");
   assert.equal(at(8_000), "held flex");
   assert.equal(at(7_000), "out");
   assert.equal(at(25_000), "fits");
-  assert.equal(at(31_000), "fits");
-  assert.equal(at(32_000), "fits", "a bigger space is not out; it is 'bigger than' the range");
+  assert.equal(at(26_000), "out", "past the range's top is out");
+  assert.equal(at(32_000), "out", "a bigger space past the top is out, not fitted");
 });
 
-test("a bigger space is never left out for its size: 10,000 for 5,000, 60,000 for 20,000, and past a range's top; the sentence says bigger only for a stated maximum", () => {
+test("a bigger space is left out only past a stated maximum or the no-budget cap: min-only asks keep bigger spaces; the sentence says bigger for a stated maximum", () => {
   assert.deepEqual(sizeGate({ floor: FLOOR(5_000) }, WAREHOUSE({ squareFeet: "10,000 sq ft" })), { verdict: "fits", text: "10,000 sq ft floor area fits the 5,000 sq ft or more asked" });
   assert.equal(sizeGate({ lot: FLOOR(5_000) }, LAND({ lotSqft: 10_000 })).verdict, "fits", "a lot bigger than asked is a fit too");
   assert.deepEqual(sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "60,000 sq ft" })), { verdict: "fits", text: "60,000 sq ft floor area fits the 20,000 sq ft or more asked" });
   const past = sizeGate({ floor: FLOOR(10_000, 25_000) }, WAREHOUSE({ squareFeet: "40,000 sq ft" }));
-  assert.deepEqual(past, { verdict: "fits", text: "40,000 sq ft floor area is bigger than asked (10,000 sq ft to 25,000 sq ft)" });
+  assert.deepEqual(past, { verdict: "out", text: "40,000 sq ft is bigger than the most asked (10,000 sq ft to 25,000 sq ft)" });
   const lotPast = sizeGate({ lot: FLOOR(43_560, 87_120) }, LAND({ lotSqft: 200_000 }));
-  assert.equal(lotPast.verdict, "fits");
-  assert.match(lotPast.verdict === "fits" ? lotPast.text : "", /is bigger than asked \(.*\)$/, "a lot past a stated maximum says bigger");
+  assert.equal(lotPast.verdict, "out");
+  assert.match(lotPast.verdict === "out" ? lotPast.text : "", /is bigger than the most asked \(.*\)$/, "a lot past a stated maximum says bigger");
   assert.equal(sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "60,000 sq ft", sizeIsFrom: true })).verdict, "fits");
 });
 
@@ -173,23 +173,25 @@ test("sizeBand and sizeGate take an explicit near-miss config: B puts 16,000 in 
   assert.equal(applySizeGate([pair], { nearMiss: B })[0].sizeHold, undefined, "the nearMiss option sends it as a fit");
 });
 
-test("a narrow range, 5,000 to 5,500 sq ft: 700 out; 6,800 and 7,000 fit (the latter is bigger than the range)", () => {
+test("a narrow range, 5,000 to 5,500 sq ft: 700 out; 5,000 and 5,500 fit; 6,800 and 7,000 are out (past the stated top)", () => {
   const ask = { floor: FLOOR(5_000, 5_500) };
   const at = (sqft: number) => bandOfGate(ask, WAREHOUSE({ squareFeet: `${sqft} sq ft` }));
   assert.equal(at(700), "out");
-  assert.equal(at(6_800), "fits");
-  assert.equal(at(7_000), "fits");
-  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "7,000 sq ft" })), { verdict: "fits", text: "7,000 sq ft floor area is bigger than asked (5,000 sq ft to 5,500 sq ft)" });
+  assert.equal(at(5_000), "fits");
+  assert.equal(at(5_500), "fits");
+  assert.equal(at(6_800), "out");
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "7,000 sq ft" })), { verdict: "out", text: "7,000 sq ft is bigger than the most asked (5,000 sq ft to 5,500 sq ft)" });
 });
 
-test("a maximum alone, up to 5,000 sq ft: 1,000 fits, 6,000 fits, 6,300 fits and is bigger than the maximum (no lower limit)", () => {
+test("a maximum alone, up to 5,000 sq ft: 1,000 fits, 5,000 fits (the maximum itself), 6,000 and 6,300 are out (a stated maximum is a hard limit)", () => {
   const ask = { floor: FLOOR(null, 5_000) };
   const at = (sqft: number) => bandOfGate(ask, WAREHOUSE({ squareFeet: `${sqft} sq ft` }));
   assert.equal(at(1_000), "fits");
-  assert.equal(at(6_000), "fits");
-  assert.equal(at(6_300), "fits");
+  assert.equal(at(5_000), "fits");
+  assert.equal(at(6_000), "out");
+  assert.equal(at(6_300), "out");
   const bigger = sizeGate(ask, WAREHOUSE({ squareFeet: "6,300 sq ft" }));
-  assert.deepEqual(bigger, { verdict: "fits", text: "6,300 sq ft floor area is bigger than asked (up to 5,000 sq ft)" });
+  assert.deepEqual(bigger, { verdict: "out", text: "6,300 sq ft is bigger than the most asked (up to 5,000 sq ft)" });
 });
 
 test("the band's boundaries: the near-miss floor is 95% by default, the flex line 75%; there is no over band", () => {
@@ -506,7 +508,7 @@ test("the dry run compares the gate off and on: the excluded and held counts, th
   const first = await sizeGateDryRun({ root, seam, areas: AREAS });
   assert.deepEqual(first.before, { strong: 4, fair: 0 }, "the gate off: all four pairs");
   assert.deepEqual(first.after, { strong: 3, fair: 0 }, "the gate on: the well-under one is gone; the bigger one stays");
-  assert.equal(first.byBand.strong["excluded under"], 1);
+  assert.equal(first.byBand.strong.excluded, 1);
   assert.equal(first.byBand.strong["scored lower"], 1);
   assert.equal(first.byBand.strong.unchanged, 2, "the fit and the bigger space are unchanged");
   assert.equal(first.strongNotEmailed, 1, "only the excluded pair would not be emailed: the unknown-size one is scored lower and still sent");
@@ -520,7 +522,7 @@ test("the dry run compares the gate off and on: the excluded and held counts, th
   for (const secret of ["+18685550199", "Test Renter", "dana@1on1.example", "Dana Holder", "Test Group A", "chat-test"]) {
     assert.equal(printed.includes(secret), false, `the dry run never prints ${secret}`);
   }
-  assert.match(summaryText(second), /excluded 1, held flex 0, scored lower 1, unchanged 2/);
+  assert.match(summaryText(second), /excluded \(too small or too big\) 1, held flex 0, scored lower 1, unchanged 2/);
 });
 
 /** A scored pair for one ask (a 20,000 sq ft warehouse ask, the id given) against one listing, as applySizeGate reads it. */
@@ -948,4 +950,91 @@ test("confirmedSizeFirst: a stable partition, confirmed rows first, unchanged wh
   ];
   assert.deepEqual(confirmedSizeFirst(rows, (r) => r.u).map((r) => r.id), ["b", "d", "a", "c"]);
   assert.deepEqual(confirmedSizeFirst([{ id: "x", u: false }], (r) => r.u).map((r) => r.id), ["x"]);
+});
+
+/* ---------------- the guards: a stated maximum (a) and the no-budget cap (b) ---------------- */
+
+/** A scored pair for the ask given (the size and budget as the test sets them) against one listing, as applySizeGate reads it. */
+const guardPair = (over: Partial<AutomatchAsk>, listing: Listing): AutomatchPair => {
+  const ask = ASK({ id: "guard-ask", ...over });
+  return { ...scorePair(ask, listing, { areaRelation: "same", now: NOW }), ask, listing, areaRelation: "same" };
+};
+
+test("a stated maximum is a hard limit (a): up to 1,500 sq ft against a 10,000 sq ft listing is out, and applySizeGate drops the pair", () => {
+  assert.deepEqual(sizeGate({ floor: FLOOR(null, 1_500) }, WAREHOUSE({ squareFeet: "10,000 sq ft" })), { verdict: "out", text: "10,000 sq ft is bigger than the most asked (up to 1,500 sq ft)" });
+  assert.deepEqual(applySizeGate([guardPair({ floor: FLOOR(null, 1_500) }, WAREHOUSE({ id: "big", squareFeet: "10,000 sq ft" }))]), []);
+});
+
+test("a stated maximum (a): a figure at or below it is unaffected: 1,500 and 1,000 fit against up to 1,500 sq ft", () => {
+  assert.equal(sizeGate({ floor: FLOOR(null, 1_500) }, WAREHOUSE({ squareFeet: "1,500 sq ft" })).verdict, "fits");
+  assert.equal(sizeGate({ floor: FLOOR(null, 1_500) }, WAREHOUSE({ squareFeet: "1,000 sq ft" })).verdict, "fits");
+});
+
+test("a range top (a): 10,000 to 12,000 sq ft: 12,000 fits, 12,001 is out", () => {
+  const ask = { floor: FLOOR(10_000, 12_000) };
+  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "12,000 sq ft" })).verdict, "fits");
+  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "12,001 sq ft" })).verdict, "out");
+});
+
+test("a lot range and a lot maximum (a): 1 to 2 acres: 87,120 fits, 87,121 is out; up to 1 acre: 50,000 is out", () => {
+  const ask = { lot: FLOOR(43_560, 87_120) };
+  assert.equal(sizeGate(ask, LAND({ lotSqft: 87_120 })).verdict, "fits");
+  assert.equal(sizeGate(ask, LAND({ lotSqft: 87_121 })).verdict, "out");
+  assert.equal(sizeGate({ lot: FLOOR(null, 43_560) }, LAND({ lotSqft: 50_000 })).verdict, "out");
+});
+
+test("a stated maximum (a): a listing with no usable floor area stays unknown (scored lower, not out)", () => {
+  assert.equal(sizeGate({ floor: FLOOR(null, 1_500) }, WAREHOUSE({ squareFeet: undefined })).verdict, "unknown");
+  assert.equal(sizeGate({ floor: FLOOR(null, 1_500) }, WAREHOUSE({ squareFeet: "approx. big" })).verdict, "unknown");
+});
+
+test("a 'from' listing (a): a smallest unit of 12,000 sq ft against a 10,000 sq ft maximum is out; 9,000 is a fit", () => {
+  const ask = { floor: FLOOR(null, 10_000) };
+  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "12,000 sq ft", sizeIsFrom: true })).verdict, "out");
+  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "9,000 sq ft", sizeIsFrom: true })).verdict, "fits");
+});
+
+test("no budget (b): 5,000 sq ft asked, 15,000 fits and 15,001 is out, with the staff sentence", () => {
+  const ask = { floor: FLOOR(5_000), budget: null };
+  assert.equal(sizeGate(ask, WAREHOUSE({ squareFeet: "15,000 sq ft" })).verdict, "fits");
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "15,001 sq ft" })), { verdict: "out", text: "15,001 sq ft is more than 3 times the 5,000 sq ft or more asked, and no budget was given" });
+});
+
+test("no budget as 0 caps too (b): 15,001 against 5,000 is out for a budget of 0", () => {
+  assert.equal(sizeGate({ floor: FLOOR(5_000), budget: 0 }, WAREHOUSE({ squareFeet: "15,001 sq ft" })).verdict, "out");
+});
+
+test("a budget given (b): a positive budget turns the cap off: 21,664 sq ft against 5,000 still fits", () => {
+  assert.equal(sizeGate({ floor: FLOOR(5_000), budget: 90_000 }, WAREHOUSE({ squareFeet: "21,664 sq ft" })).verdict, "fits");
+  assert.equal(applySizeGate([guardPair({ floor: FLOOR(5_000), budget: 90_000 }, WAREHOUSE({ id: "fits-big", squareFeet: "21,664 sq ft" }))]).length, 1);
+});
+
+test("a budget left out is no cap (b): the caller did not say, so 60,000 against 5,000 fits, with budget omitted or undefined", () => {
+  assert.equal(sizeGate({ floor: FLOOR(5_000) }, WAREHOUSE({ squareFeet: "60,000 sq ft" })).verdict, "fits");
+  assert.equal(sizeGate({ floor: FLOOR(5_000), budget: undefined }, WAREHOUSE({ squareFeet: "60,000 sq ft" })).verdict, "fits");
+});
+
+test("the no-budget cap for lots (b): SIZE_NO_BUDGET_CAP is 3; 1 acre with no budget: 3 acres fits, one sq ft more is out; a budget turns it off", () => {
+  assert.equal(SIZE_NO_BUDGET_CAP, 3);
+  assert.equal(sizeGate({ lot: FLOOR(43_560), budget: null }, LAND({ lotSqft: 130_680 })).verdict, "fits");
+  assert.equal(sizeGate({ lot: FLOOR(43_560), budget: null }, LAND({ lotSqft: 130_681 })).verdict, "out");
+  assert.equal(sizeGate({ lot: FLOOR(43_560), budget: 2_000_000 }, LAND({ lotSqft: 130_681 })).verdict, "fits", "a budget given: no cap");
+});
+
+test("the cap needs a least (b): 'up to' alone with no budget is not capped by 3 times; only the stated maximum applies", () => {
+  assert.equal(sizeGate({ floor: FLOOR(null, 20_000), budget: null }, WAREHOUSE({ squareFeet: "19,000 sq ft" })).verdict, "fits");
+  assert.equal(sizeGate({ floor: FLOOR(null, 20_000), budget: null }, WAREHOUSE({ squareFeet: "20,001 sq ft" })).verdict, "out");
+});
+
+test("the stated maximum is checked before the cap (b): a range 10,000 to 12,000 with no budget: 12,001 says bigger than the most asked", () => {
+  assert.deepEqual(sizeGate({ floor: FLOOR(10_000, 12_000), budget: null }, WAREHOUSE({ squareFeet: "12,001 sq ft" })), {
+    verdict: "out",
+    text: "12,001 sq ft is bigger than the most asked (10,000 sq ft to 12,000 sq ft)",
+  });
+  assert.equal(sizeGate({ floor: FLOOR(10_000, 12_000), budget: null }, WAREHOUSE({ squareFeet: "12,000 sq ft" })).verdict, "fits", "12,000 is under three times 10,000");
+});
+
+test("applySizeGate (b): a pair with no budget is dropped when it is over 3 times the size asked; with a budget it is kept", () => {
+  assert.deepEqual(applySizeGate([guardPair({ floor: FLOOR(5_000), budget: null }, WAREHOUSE({ id: "huge", squareFeet: "15,001 sq ft" }))]), []);
+  assert.equal(applySizeGate([guardPair({ floor: FLOOR(5_000), budget: 90_000 }, WAREHOUSE({ id: "kept", squareFeet: "15,001 sq ft" }))]).length, 1);
 });

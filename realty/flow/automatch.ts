@@ -21,7 +21,7 @@ import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeH
  *
  * Eligibility is the live matching rules, not a copy of them: fitsOurListing and the area tiers from live-match.ts. So every
  * pair here is one matchOurListings would also give. Money is compared in TTD at the fixed rate (fx.ts). The score is this file's:
- *   price 25    the listing at or under the budget is full (a range: anywhere from its floor to its ceiling); linear down to 0 at 20%
+ *   price 25    the listing at or under the budget is full (a range: anywhere from its floor to its ceiling); linear down to 0 at 30%
  *               past the edge (PRICE_BAND); a missing price or budget is 0, and a floor with no ceiling is an unknown budget (0)
  *   area 30     same area 30, a region asked for by name ("North West") 20, nearby 15. With DESK_CONTROLLED_PLACES on and a tagged
  *               listing (places.ts): exact place tag 30, the asked place as a parent tag (Maraval ask, Moka listing) nearby 15, the
@@ -32,7 +32,7 @@ import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeH
  *   recency 15  the ask's posted date (first seen, else last seen), by whole days old: 15 to 30 days, 12 to 60, 9 to 90, 6 to 120, 3 to 365, 0 after
  *   lot 25      only when the ask states a lot size AND the listing has one (CRM lot_size_value + lot_size_unit, else a lot_size text that
  *               reads as a size). A lot at or above the asked size (a single figure is a minimum) is full; below it, linear down to 0 at
- *               20% short (LOT_BAND, the price band). A range asked is full inside it and falls away 20% past either end. If either
+ *               20% short (LOT_BAND: the lot's own 20%, not the price band's 30%). A range asked is full inside it and falls away 20% past either end. If either
  *               side has no lot size the part is absent: no points and no penalty, and the pair is scored exactly as before. Floor
  *               area is read and stored but not scored.
  * The parts add up to at most 100 and the score is their rounded sum. With the lot part present the sum is out of 125, so it is
@@ -53,7 +53,7 @@ import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeH
  * Square footage (size-gate.ts) is a firm check, not a score part, and it runs before the feedback and the folding: when the request
  * names a floor area (or, failing that, a lot size), a listing well under the ask (below 75% of the least asked) is dropped from every
  * count and list. A listing a little under the ask (down to the near-miss cutoff, SIZE_NEAR_MISS) is sent as normal; one between that
- * cutoff and 75% is held for the agent to confirm the client can go smaller. A bigger listing is not dropped for its size (the budget check still applies). A listing
+ * cutoff and 75% is held for the agent to confirm the client can go smaller. A listing bigger than a maximum the client stated (up to X, no more than X, or the top of a range) is dropped; with no budget given, a listing more than 3 times the size asked is dropped too. Otherwise a bigger listing is not dropped for its size (the budget check still applies). A listing
  * with no floor area or lot size listed, or only its land area, or an unclear one (a range, or a dotted figure like "10.000"), is not
  * held: it is still matched, its note starts "Size unconfirmed", and it takes a penalty. A residential pair loses SIZE_UNKNOWN_PENALTY,
  * but never drops below FAIR because of it (a strong match can fall to FAIR). A land or commercial pair (landOrCommercialPair) loses
@@ -78,8 +78,11 @@ export const FAIR = 50;
 export const WEIGHT = { price: 25, area: 30, beds: 20, saleRent: 5, kind: 5 } as const;
 /** The lot-size part's weight: the same as price. Scored only when both the ask and the listing give a lot size. */
 export const LOT_WEIGHT = WEIGHT.price;
-/** A lot short of the ask (or past a range's top) loses points linearly to 0 at this share off: the same 20% as the price band. */
-export const LOT_BAND = PRICE_BAND;
+/**
+ * A lot short of the ask (or past a range's top) loses points linearly to 0 at this share off: 20%. A literal, not PRICE_BAND (which is
+ * 30%), so the lot score is unchanged by the price band's width.
+ */
+export const LOT_BAND = 0.2;
 /** The other parts' most points (price, area, beds, sale/rent, kind and recency's 15). With a lot part the sum is out of this plus LOT_WEIGHT. */
 export const BASE_POINTS = 100;
 /** A kind mismatch (kindMismatchPenalty) loses this many points. There is no cap on the score for it. */

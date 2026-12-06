@@ -98,3 +98,12 @@ test("the store projects supply and demand sets, folds price ranges once, and re
   assert.equal(priceKey(store.priceRanges()[0]).includes("supply"), true);
   assert.equal(foldPrice(null, 10, "t", { area: "X", development: null, beds: 1, listingType: "rent", currency: "TTD", side: "supply" }).count, 1);
 });
+
+test("veryStrongOurListings keeps its own 20% band (not the desk's 30%): 15% over is very strong, 25% over is not", () => {
+  const req: LiveRequest = { intent: "rent", area: "Westmoorings", beds: 2, propertyType: "apartment", priceMin: null, priceMax: 9_000, currency: "TTD", monthly: true };
+  const got = veryStrongOurListings(req, [
+    listing({ id: "in", title: "Westmoorings flat in band", area: "Westmoorings", price: 10_350, beds: 2 }),
+    listing({ id: "out", title: "Westmoorings flat past band", area: "Westmoorings", price: 11_250, beds: 2 }),
+  ]);
+  assert.deepEqual(got.map((m) => m.title), ["Westmoorings flat in band"]);
+});

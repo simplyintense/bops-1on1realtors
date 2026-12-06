@@ -1,7 +1,7 @@
 import { AREAS, developmentOf, findAreas, findDevelopments, isCentralAreaGroup, namesPlace } from "../extract.ts";
 import { knowledgeOf, type AreaKnowledgeIndex } from "./area-knowledge.ts";
 import { parseRegion } from "./areas.ts";
-import { PRICE_BAND, type LiveRequest } from "./live-match.ts";
+import type { LiveRequest } from "./live-match.ts";
 import { moneyLabel } from "./market-search.ts";
 import type { MatchItem } from "./recommendations.ts";
 import type { PostCategory } from "./periskope.ts";
@@ -85,8 +85,14 @@ export function isVeryStrongPlace(requestArea: string, l: Pick<Listing, "area" |
 }
 
 /**
+ * The very strong band, kept at 20% either way. It is its own constant, not the desk's PRICE_BAND (30%), so widening the
+ * matching band does not widen what counts as very strong.
+ */
+const VERY_STRONG_PRICE_BAND = 0.2;
+
+/**
  * A very strong CRM match: same development or area, sale vs rent, same currency, price inside the
- * 20% band, and exact beds. Neighbours (including Glencoe next to West Hills) are not enough.
+ * 20% band (VERY_STRONG_PRICE_BAND), and exact beds. Neighbours (including Glencoe next to West Hills) are not enough.
  */
 export function veryStrongOurListings(r: LiveRequest, listings: readonly Listing[]): MatchItem[] {
   if (!r.intent || !r.area || r.beds == null) return [];
@@ -94,8 +100,8 @@ export function veryStrongOurListings(r: LiveRequest, listings: readonly Listing
   const top = r.priceMax ?? r.priceMin;
   const bottom = r.priceMin ?? r.priceMax;
   if (top == null || bottom == null) return [];
-  const hi = top * (1 + PRICE_BAND);
-  const lo = bottom * (1 - PRICE_BAND);
+  const hi = top * (1 + VERY_STRONG_PRICE_BAND);
+  const lo = bottom * (1 - VERY_STRONG_PRICE_BAND);
   const currency = r.currency ?? "TTD";
   const budget = top;
   const hits = listings.filter(

@@ -120,7 +120,7 @@ test("the fixed rate is one labelled constant, and money converts at it", () => 
 test("a TTD request fits a USD listing on its TTD equivalent (price_ttd_equiv), or on the fixed rate without one", () => {
   assert.equal(fitsOurListing(SALE_TTD, LISTING({})), true, "TT$1.7m fits a TT$1.8m budget");
   assert.equal(fitsOurListing(SALE_TTD, LISTING({ ttdEquiv: null })), true, "no equivalent: US$250,000 at 6.78 is TT$1.695m, which fits");
-  assert.equal(fitsOurListing(SALE_TTD, LISTING({ ttdEquiv: 2600000 })), false, "TT$2.6m is past the 20% band of TT$1.8m");
+  assert.equal(fitsOurListing(SALE_TTD, LISTING({ ttdEquiv: 2600000 })), false, "TT$2.6m is past the 30% band of TT$1.8m");
   assert.equal(listingTtd(LISTING({})), 1700000);
   assert.equal(listingTtd(LISTING({ ttdEquiv: null })), 1695000);
 });
