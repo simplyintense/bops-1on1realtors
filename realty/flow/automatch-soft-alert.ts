@@ -71,7 +71,7 @@ const postedOf = (r: SoftInput): string => r.ask.postedAt ?? r.ask.lastSeenAt;
 export function softCandidateMiss(r: SoftInput, now: Date): string | null {
   if (!r.ask.postId) return "no request id";
   if (r.ourAgent) return "a 1on1 agent's own ask";
-  if (r.sizeHold) return r.sizeHold.kind === "review" ? "held for a check: may cover several clients" : "held for the square footage check";
+  if (r.sizeHold) return r.sizeHold.kind === "review" ? "held for a check: may cover several clients" : r.sizeHold.kind === "use" ? "held for the kind of space check" : "held for the square footage check";
   const band = bandOf(r.score);
   if (band === "strong") return "already strong";
   if (band !== "fair") return "below fair";

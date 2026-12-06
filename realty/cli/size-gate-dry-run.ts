@@ -20,11 +20,12 @@ import { argValue, searchRoot } from "./search-args.ts";
  */
 
 /**
- * How a before pair fares under the gate: unchanged, excluded (too small or too big: under 75% of the least asked, past a stated maximum,
- * or more than 3 times the size asked when no budget was given), held (flexibility), or scored lower (the size can't be compared, or a
- * known out size kept with SIZE_OUT_PENALTY). A scored-lower pair is still sent.
+ * How a before pair fares under the gate: unchanged, excluded (too small or too big: more than 30% under the least asked, i.e. below 70%,
+ * past a stated maximum, or more than 3 times the size asked when no budget was given), or scored lower (the size can't be compared, or a
+ * known out size kept with SIZE_OUT_PENALTY). A scored-lower pair is still sent. The size gate never holds a pair for flexibility: a
+ * figure from 70% of the least asked up is sent as a fit, so there is no "held" outcome for size.
  */
-export type Outcome = "unchanged" | "excluded" | "held flex" | "scored lower";
+export type Outcome = "unchanged" | "excluded" | "scored lower";
 
 type Compared = {
   row: AutomatchRow;
@@ -58,7 +59,6 @@ function afterScoreOf(score: number, ask: AutomatchAsk, l: Listing, outcome: Out
 function outcomeOf(ask: AutomatchAsk, l: Listing): { outcome: Outcome; text: string | null } {
   const g = sizeGate(ask, l);
   if (g.verdict === "none" || g.verdict === "fits") return { outcome: "unchanged", text: g.verdict === "fits" ? g.text : null };
-  if (g.verdict === "held") return { outcome: "held flex", text: g.hold.text };
   if (g.verdict === "unknown" || SIZE_OUT_PENALTY != null) return { outcome: "scored lower", text: g.text };
   return { outcome: "excluded", text: g.text };
 }
@@ -94,7 +94,7 @@ export type SizeGateDryRun = {
   after: { strong: number; fair: number };
   /** Before pairs by band: how the gate treats them. */
   byBand: Record<"strong" | "fair", Record<Outcome, number>>;
-  /** Before strong pairs from agents' (non-1on1) asks that would no longer be emailed: excluded or held. */
+  /** Before strong pairs from agents' (non-1on1) asks that would no longer be emailed: excluded, or taken down a band. */
   strongNotEmailed: number;
   /** The before pairs for each --ask id. */
   asks: Record<string, Compared[]>;
@@ -113,11 +113,11 @@ export async function sizeGateDryRun(o: { root?: string; asks?: readonly string[
   const on = await automatchRun(opts);
   const listings = new Map(off.listings.map((l) => [ourListingKey(l), l] as const));
   const compared = compare(off.result.pairs, listings);
-  const zero = (): Record<Outcome, number> => ({ unchanged: 0, excluded: 0, "held flex": 0, "scored lower": 0 });
+  const zero = (): Record<Outcome, number> => ({ unchanged: 0, excluded: 0, "scored lower": 0 });
   const byBand = { strong: zero(), fair: zero() };
   for (const c of compared) byBand[c.band][c.outcome] += 1;
-  // A strong pair stops being emailed when the gate drops it, holds it, or takes its points off and it is no longer strong.
-  const strongNotEmailed = compared.filter((c) => c.band === "strong" && !c.row.ourAgent && (c.outcome === "excluded" || c.outcome === "held flex" || (c.outcome === "scored lower" && !sizeUnconfirmedMayBeEmailed(bandOf(c.after))))).length;
+  // A strong pair stops being emailed when the gate drops it, or takes its points off and it is no longer strong.
+  const strongNotEmailed = compared.filter((c) => c.band === "strong" && !c.row.ourAgent && (c.outcome === "excluded" || (c.outcome === "scored lower" && !sizeUnconfirmedMayBeEmailed(bandOf(c.after))))).length;
   const asks: Record<string, Compared[]> = {};
   for (const id of o.asks ?? []) asks[id] = compared.filter((c) => c.ask.id === id);
   const sample = compared.filter((c) => c.outcome !== "unchanged").slice(0, SAMPLE);
@@ -146,7 +146,7 @@ export function summaryText(r: SizeGateDryRun): string {
     const b = r.byBand[band];
     const total = Object.values(b).reduce((n, v) => n + v, 0);
     out.push(
-      `Before ${band} (${total}): excluded (too small or too big) ${b.excluded}, held flex ${b["held flex"]}, scored lower ${b["scored lower"]}, unchanged ${b.unchanged}`,
+      `Before ${band} (${total}): excluded (too small or too big) ${b.excluded}, scored lower ${b["scored lower"]}, unchanged ${b.unchanged}`,
     );
   }
   out.push(`Before strong pairs from agents' asks that would no longer be emailed: ${r.strongNotEmailed}`);

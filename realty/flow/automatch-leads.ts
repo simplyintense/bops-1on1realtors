@@ -133,7 +133,7 @@ export type LeadCardView = {
   matchedAt: string;
   stale: boolean;
   follow: FollowUp | null;
-  /** The square footage hold, when the match is held (a flex hold gets the confirm button). */
+  /** The hold, when the match is held: a kind-of-space or review hold (no size hold any more). */
   hold?: SizeHold;
   /** The agent's flexibility confirm, when given: who and when. */
   sizeFlex?: FlexConfirm;

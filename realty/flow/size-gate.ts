@@ -2,17 +2,17 @@
  * Square footage as a firm check in Auto-Match, for rent and sale, whenever the request names a size.
  *
  * Office feedback (Wendy): "If someone wants about 20,000 sq ft of warehouse space, don't send 5,000 or 10,000 sq ft, or anything far
- * too big. If the client is flexible, 18,000 might work, or possibly 15,000 at the lower end. Have the agent confirm that flexibility
- * before sending. For warehouses, check the actual floor area available to the client. If the listing only gives the land area or the
- * floor area is unclear, hold it for verification."
+ * too big. For warehouses, check the actual floor area available to the client. If the listing only gives the land area or the
+ * floor area is unclear, hold it for verification." The rule now: 30% under the least asked is the line (see SIZE_UNDER). The earlier
+ * hold-to-confirm band is gone, so 18,000 and 15,000 against 20,000 are both sent as fits (both at or above 14,000).
  *
- * So a pair is one of five things: fits (sent as normal: at or above the asked size, a little under it down to the near-miss cutoff, or
- * bigger than it), held for the agent to confirm first (between the near-miss cutoff and 75% of the least asked), unknown (the listing's
- * size can't be compared: sent, with a score penalty), out (below 75% of the least asked, or bigger than a maximum the client stated, or more
- * than SIZE_NO_BUDGET_CAP times the least asked when no budget was given: dropped from every count and list), or no gate at all when the
- * request names no size. A bigger space is left out only in those two cases; otherwise the budget check still applies.
- * Nothing here sends or writes; the held pairs are kept out of every agent email by the alert paths (emailable), and shown on the desk
- * with a note. Staff-facing wording only. Portable: no node:*, no next.
+ * So a pair is one of four things: fits (sent as normal: at or above 70% of the least asked, including a figure a little under the ask
+ * but no lower than 70%, and any bigger figure), unknown (the listing's size can't be compared: sent, with a score penalty), out (below
+ * 70% of the least asked, or bigger than a maximum the client stated, or more than SIZE_NO_BUDGET_CAP times the least asked when no
+ * budget was given: dropped from every count and list), or no gate at all when the request names no size. A bigger space is left out
+ * only in those two cases; otherwise the budget check still applies. There is no hold-to-confirm band for size: a fit is sent
+ * automatically. The kind-of-space hold (space-use.ts) and the several-clients review hold are separate and unchanged.
+ * Nothing here sends or writes. Staff-facing wording only. Portable: no node:*, no next.
  *
  * An unknown or unclear size (no floor area listed, only the land area, an unclear marker, a range, a dotted thousands figure, a lot not
  * listed) is never held: an otherwise good match is not oppressed by a missing figure. Its sentence starts "Size unconfirmed". It takes
@@ -21,9 +21,9 @@
  * never dropped from the list because of a missing size. The penalty is kept on the pair's penalty so the feedback can't put it back, and
  * the pair is noted on the row (`sizeUnknown`). Only a STRONG pair is emailed with an unconfirmed size (sizeUnconfirmedMayBeEmailed).
  *
- * A flexible hold can be cleared by the agent's confirm (`flexConfirmed`: the client said they can go smaller), so that pair is sent
- * with a note. A confirm never clears a "use" hold (the kind of space, space-use.ts), and never brings back an out pair. The kind-of-space
- * check runs alongside the size check: a warehouse ask is not sent office space, and a use hold wins over any size penalty.
+ * The kind-of-space check runs alongside the size check: a warehouse ask is not sent office space, and a use hold wins over any size
+ * penalty. The agent's size-flex confirm (`flexConfirmed`) no longer changes any size verdict: no size is held for it any more, so the
+ * option is inert and kept only so its callers still compile. A confirm never clears a "use" hold, and never brings back an out pair.
  *
  * An ambiguous size (a text that names several different figures for one kind, "Office 1: 240 sq ft, Office 4: 280 sq ft", see
  * findSizesDetailed) is stored as no size. On a request that means no size asked: no gate, the pair is scored as before. On a listing
@@ -38,25 +38,18 @@ import type { Listing } from "./source.ts";
 import type { CrmClientDemand } from "../crm.ts";
 
 /**
- * "About" the asked size: 5% is rounding only. The near-miss floor (nearMissFloor) is never above 95% of the least asked, so a figure at
- * 95% always fits; with the default near miss, "about 20,000" covers 19,000 and up.
+ * "About" the asked size: 5% is rounding only. A figure from 95% to 100% of the least asked is a plain fit ("fits the … asked"); a
+ * figure under 95% but at or above 70% is a fit with the note "is a little under the … asked". So "about 20,000" covers 19,000 and up
+ * as a plain fit, and 14,000 to 18,999 as a little under.
  */
 export const SIZE_ABOUT = 0.05;
 /**
- * The flexible band: from 75% of the least asked up to the near-miss floor is HELD, not sent, until the agent confirms the client can
- * go smaller. Wendy's example: for 20,000 sq ft, 18,000 and 15,000 are the "might work" sizes. Below 75% (under 15,000 for 20,000) is
- * out: too small to be worth the client's time. Above the ask there is no size band: a bigger space is left out only past a stated
- * maximum, or past the no-budget cap (SIZE_NO_BUDGET_CAP).
+ * The under-cutoff, from the least asked: a figure more than 30% under it is out. 30%: a figure at or above 70% of the least asked
+ * (14,000 for 20,000 sq ft, 700 for 1,000) is a fit, sent automatically; a figure below 70% (13,999 for 20,000) is out, too small to be
+ * worth the client's time. There is no band in between that is held for the agent. Above the ask there is no size band: a bigger space
+ * is left out only past a stated maximum, or past the no-budget cap (SIZE_NO_BUDGET_CAP).
  */
-export const SIZE_FLEX = 0.25;
-/** How far under the least asked a figure may be and still be a fit: `sqft` fixed, or `pct` of the least asked, whichever is larger. */
-export type NearMiss = { sqft: number; pct: number };
-/**
- * The near-miss allowance (default A: 200 sq ft fixed, no percentage; a pct of 0.1 would make it the larger of 200 sq ft and 10%). A figure a little under the least asked, down to nearMissFloor,
- * is sent as a fit with the sentence "is a little under the … asked". Staff-tunable; the dry run passes other values (the `nearMiss`
- * option of applySizeGate and sizeGate). Kept between 75% and 95% of the least asked whatever it is set to (nearMissFloor).
- */
-export const SIZE_NEAR_MISS: NearMiss = { sqft: 200, pct: 0 };
+export const SIZE_UNDER = 0.3;
 /**
  * With no budget given, a known figure more than this many times the least asked is out ("is more than 3 times the … asked, and no
  * budget was given"). The guard against a huge space sent to a client who never said what they could pay. Only when the ask gives a least.
@@ -81,7 +74,7 @@ export const SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL = 15;
  */
 export const SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL: number | null = 50;
 /**
- * A KNOWN size clearly out of range (under 75% of the least asked, past a stated maximum, or past the no-budget cap: the "out" band). null: the pair is
+ * A KNOWN size clearly out of range (under 70% of the least asked, past a stated maximum, or past the no-budget cap: the "out" band). null: the pair is
  * dropped, exactly as before. A number: the pair is kept with that many points off and a note, instead of dropped. Staff-tunable.
  */
 export const SIZE_OUT_PENALTY: number | null = null;
@@ -92,19 +85,17 @@ export const SIZE_OUT_PENALTY: number | null = null;
 export const SIZE_IS_FROM_NOTE = "size is the smallest unit";
 
 /**
- * A held pair's hold, covering the size check and the kind-of-space check (the field is still named sizeHold): "flex" (the agent
- * confirms the client can go smaller), "use" (check the kind of space first), or "review" (the post may cover several clients:
- * review-holds.ts, set by automatch.ts). A review hold is never confirmed through size-flex.
+ * A held pair's hold, covering the size check and the kind-of-space check (the field is still named sizeHold): "use" (check the kind
+ * of space first), or "review" (the post may cover several clients: review-holds.ts, set by automatch.ts). "flex" is kept in the type
+ * for the desk's older confirm control only: no size hold of that kind is raised any more. A review hold is never confirmed through size-flex.
  */
 export type SizeHold = { kind: "flex" | "use" | "review"; text: string };
 /** The agent's confirm that the client can go smaller: who confirmed, and when (ISO). */
 export type FlexConfirm = { by: string; at: string };
-/** The tail of a flexible hold's sentence, which a confirm replaces with its own. */
-const FLEX_TAIL = ": confirm the client can go smaller before sending";
+/** The size gate's verdict on one dimension. There is no hold for size: a figure is a fit, unknown, or out. */
 export type SizeGate =
   | { verdict: "none" }
   | { verdict: "fits"; text: string }
-  | { verdict: "held"; hold: SizeHold }
   | { verdict: "unknown"; text: string }
   | { verdict: "out"; text: string };
 
@@ -150,29 +141,16 @@ export function listingFloorSqft(l: Pick<Listing, "squareFeet" | "sizeBasis">): 
 }
 
 /**
- * The lowest figure that still fits, for a least asked `lo`: lo less the near-miss allowance (the larger of cfg.sqft and cfg.pct × lo).
- * The result is clamped to between 75% and 95% of lo: never above 95% (SIZE_ABOUT), so a figure at 95% always fits, and never below 75%
- * (SIZE_FLEX), the flex line. Default A: 800 for 1,000, 19,000 for 20,000. Pure.
+ * Where a figure sits against what was asked. "fits" at or above 70% of the least asked (`lo * (1 - SIZE_UNDER)`), and any figure at all
+ * when there is no least ("up to X"); "under" below 70%. There is no band in between: nothing is held for size. A bigger figure is
+ * always "fits" here: there is no band above the ask. The stated maximum and the no-budget cap are checked by sizeGate (bandGate) before
+ * this band is read. When `from` is true (the listing's size is the smallest unit or lot): a figure below the least is still "fits",
+ * never "under". Pure.
  */
-export function nearMissFloor(lo: number, cfg: NearMiss = SIZE_NEAR_MISS): number {
-  const allowance = Math.max(cfg.sqft, cfg.pct * lo);
-  const reach = Math.min(lo * (1 - SIZE_ABOUT), lo - allowance);
-  return Math.max(lo * (1 - SIZE_FLEX), reach);
-}
-
-/**
- * Where a figure sits against what was asked. "fits" at or above the near-miss floor (nearMissFloor: 95% of the least asked by default,
- * or a little under it with cfg), and any figure at all when there is no least ("up to X"); "flex" from 75% up to that floor (held for
- * the agent to confirm); "under" below 75%. A bigger figure is always "fits" here: there is no band above the ask. The stated maximum and the
- * no-budget cap are checked by sizeGate (bandGate) before this band is read. When `from` is true (the
- * listing's size is the smallest unit or lot): a figure below the least is still "fits", never "flex" or "under". Pure.
- */
-export function sizeBand(have: number, asked: Size, from = false, cfg: NearMiss = SIZE_NEAR_MISS): "fits" | "flex" | "under" {
+export function sizeBand(have: number, asked: Size, from = false): "fits" | "under" {
   const lo = asked.min;
   if (from || lo == null) return "fits";
-  if (have >= nearMissFloor(lo, cfg)) return "fits";
-  if (have >= lo * (1 - SIZE_FLEX)) return "flex";
-  return "under";
+  return have >= lo * (1 - SIZE_UNDER) ? "fits" : "under";
 }
 
 /**
@@ -186,10 +164,10 @@ const noBudgetGiven = (budget: number | null | undefined): boolean => budget !==
  * listing's figure, and `asked` the ask's size. Three checks, in this order, on a known figure:
  *   1. a figure above a stated maximum (up to X, no more than X, the top of a range) is out;
  *   2. with no budget given, a figure more than SIZE_NO_BUDGET_CAP times the least asked is out (only when there is a least);
- *   3. the band: a figure a little under the least asked is a fit with its own sentence; under 75% is out; between is held.
- * A figure above the least with no maximum is a plain fit. Pure.
+ *   3. the band: at or above 70% of the least asked is a fit (a figure under 95% of it reads "a little under"); below 70% is out.
+ * A figure above the least with no maximum is a plain fit. Nothing is held for size. Pure.
  */
-function bandGate(have: number, asked: Size, word: "floor area" | "lot", from = false, cfg: NearMiss = SIZE_NEAR_MISS, budget?: number | null): SizeGate {
+function bandGate(have: number, asked: Size, word: "floor area" | "lot", from = false, budget?: number | null): SizeGate {
   // A floor area is always in sq ft; a lot may read in acres (sizeLabel).
   const label = word === "lot" ? sizeLabel : sqftLabel;
   const X = label(have);
@@ -198,17 +176,10 @@ function bandGate(have: number, asked: Size, word: "floor area" | "lot", from = 
   if (asked.min != null && noBudgetGiven(budget) && have > SIZE_NO_BUDGET_CAP * asked.min) {
     return { verdict: "out", text: `${X} is more than ${SIZE_NO_BUDGET_CAP} times the ${Y} asked, and no budget was given` };
   }
-  const band = sizeBand(have, asked, from, cfg);
-  if (band === "fits") {
-    // 95% to 100% of the least asked is "about" the ask (rounding), so it reads as a plain fit; only a figure under that line is a near miss.
-    if (!from && asked.min != null && have < asked.min * (1 - SIZE_ABOUT)) return { verdict: "fits", text: `${X} ${word} is a little under the ${Y} asked` };
-    return { verdict: "fits", text: `${X} ${word} fits the ${Y} asked` };
-  }
-  if (band === "flex") {
-    const pct = Math.round((((asked.min as number) - have) / (asked.min as number)) * 100);
-    return { verdict: "held", hold: { kind: "flex", text: `${X} is ${pct}% under the ${Y} asked${FLEX_TAIL}` } };
-  }
-  return { verdict: "out", text: `${X} is too small for the ${Y} asked` };
+  if (sizeBand(have, asked, from) === "under") return { verdict: "out", text: `${X} is too small for the ${Y} asked` };
+  // 95% to 100% of the least asked is "about" the ask (rounding), so it reads as a plain fit; 70% to under 95% is a little under.
+  if (!from && asked.min != null && have < asked.min * (1 - SIZE_ABOUT)) return { verdict: "fits", text: `${X} ${word} is a little under the ${Y} asked` };
+  return { verdict: "fits", text: `${X} ${word} fits the ${Y} asked` };
 }
 
 /**
@@ -222,7 +193,7 @@ const unknownText = (what: string) => `Size unconfirmed: ${what}, scored lower`;
  * figure is missing, a range or a dotted figure, or when a commercial or land listing gives its floor as its land; else the band. The
  * marker never changes the lot.
  */
-function floorGate(asked: Size, l: Listing, cfg: NearMiss, budget?: number | null): SizeGate {
+function floorGate(asked: Size, l: Listing, budget?: number | null): SizeGate {
   if (l.sizeBasis === "unclear") return { verdict: "unknown", text: unknownText("floor area unclear") };
   const land = squareFeetFigure(l);
   if (l.sizeBasis === "land" && land != null) return { verdict: "unknown", text: unknownText(`only the land area is listed (${sqftLabel(land)})`) };
@@ -240,24 +211,24 @@ function floorGate(asked: Size, l: Listing, cfg: NearMiss, budget?: number | nul
   if (l.sizeBasis !== "floor" && commercialOrLand && lot != null && Math.abs(floor - lot) <= 0.01 * lot) {
     return { verdict: "unknown", text: unknownText(`floor area unclear (same figure as the land, ${sqftLabel(floor)})`) };
   }
-  return bandGate(floor, asked, "floor area", l.sizeIsFrom === true, cfg, budget);
+  return bandGate(floor, asked, "floor area", l.sizeIsFrom === true, budget);
 }
 
 /** The lot dimension: "unknown" (scored lower, not held) when the listing gives no lot size, else the band. */
-function lotGate(asked: Size, l: Listing, cfg: NearMiss, budget?: number | null): SizeGate {
+function lotGate(asked: Size, l: Listing, budget?: number | null): SizeGate {
   if (l.lotSqft == null || !(l.lotSqft > 0)) return { verdict: "unknown", text: unknownText("lot size not listed") };
-  return bandGate(l.lotSqft, asked, "lot", l.sizeIsFrom === true, cfg, budget);
+  return bandGate(l.lotSqft, asked, "lot", l.sizeIsFrom === true, budget);
 }
 
 /**
  * The square footage verdict for one ask against one listing. The dimension is the ask's floor area when it names one, else its lot
- * size when it names one, else "none": the pair is scored exactly as before. `cfg` is the near-miss allowance (SIZE_NEAR_MISS by
- * default). `budget` is the ask's budget: the no-budget cap (SIZE_NO_BUDGET_CAP) applies when it is null or 0 or less, and not when it
- * is a positive figure or left out (undefined: the caller did not say, so no cap). Pure.
+ * size when it names one, else "none": the pair is scored exactly as before. `budget` is the ask's budget: the no-budget cap
+ * (SIZE_NO_BUDGET_CAP) applies when it is null or 0 or less, and not when it is a positive figure or left out (undefined: the caller
+ * did not say, so no cap). Pure.
  */
-export function sizeGate(ask: { floor?: Size | null; lot?: Size | null; budget?: number | null }, l: Listing, cfg: NearMiss = SIZE_NEAR_MISS): SizeGate {
-  if (namesSize(ask.floor)) return floorGate(ask.floor, l, cfg, ask.budget);
-  if (namesSize(ask.lot)) return lotGate(ask.lot, l, cfg, ask.budget);
+export function sizeGate(ask: { floor?: Size | null; lot?: Size | null; budget?: number | null }, l: Listing): SizeGate {
+  if (namesSize(ask.floor)) return floorGate(ask.floor, l, ask.budget);
+  if (namesSize(ask.lot)) return lotGate(ask.lot, l, ask.budget);
   return { verdict: "none" };
 }
 
@@ -320,27 +291,26 @@ export function sizeUnknownPenaltyOf(ask: Pick<AutomatchAsk, "type" | "beds" | "
 }
 
 /**
- * The pairs after the square footage and kind-of-space gates. An out pair (kind of space, or a size under 75% of the least asked, past a
- * stated maximum, or past the no-budget cap: see SIZE_OUT_PENALTY) is dropped. Else a "use" hold wins, with no size penalty: the held pair keeps its place with `sizeHold` set and the
- * hold's sentence added to its reason. A "flex" hold whose ask the agent has confirmed (`flexConfirmed`) is sent instead, with `sizeFlex`
- * set and a note that the client is flexible. An unknown size is sent with a penalty (sizeUnknownPenaltyOf: SIZE_UNKNOWN_PENALTY with the
- * FAIR floor, or the land and commercial one with none), the sentence added and `sizeUnknown` set, and the penalty kept on
- * `penalty.sizeUnknown`. A size fit (including a near miss and a bigger space) gets its sentence added; a kind-of-space fit adds nothing,
- * so a warehouse ask on a warehouse keeps its reason as it was. A pair with no size or use asked is untouched. Best order is kept. Pure:
- * the input pairs are not changed.
+ * The pairs after the square footage and kind-of-space gates. An out pair (kind of space, or a size under 70% of the least asked, past a
+ * stated maximum, or past the no-budget cap: see SIZE_OUT_PENALTY) is dropped. Else a "use" hold wins, with no size penalty: the held pair
+ * keeps its place with `sizeHold` set and the hold's sentence added to its reason. An unknown size is sent with a penalty
+ * (sizeUnknownPenaltyOf: SIZE_UNKNOWN_PENALTY with the FAIR floor, or the land and commercial one with none), the sentence added and
+ * `sizeUnknown` set, and the penalty kept on `penalty.sizeUnknown`. A size fit (including a figure a little under the ask, down to 70%,
+ * and a bigger space) gets its sentence added; a kind-of-space fit adds nothing, so a warehouse ask on a warehouse keeps its reason as it
+ * was. A pair with no size or use asked is untouched. Best order is kept. Pure: the input pairs are not changed.
  *
  * `outPenalty` overrides SIZE_OUT_PENALTY (tests use it to take the numeric path). With a number, a size out pair is kept with that many
- * points off and its sentence, instead of being dropped. `nearMiss` overrides the near-miss allowance (SIZE_NEAR_MISS).
+ * points off and its sentence, instead of being dropped. `flexConfirmed` (the agent's size-flex confirm) is accepted for its callers but has
+ * no effect: no size is held any more, so there is nothing for it to clear.
  */
 export function applySizeGate<T extends AutomatchPair>(
   pairs: readonly T[],
-  o: { flexConfirmed?: (askId: string) => FlexConfirm | undefined; outPenalty?: number | null; nearMiss?: NearMiss } = {},
+  o: { flexConfirmed?: (askId: string) => FlexConfirm | undefined; outPenalty?: number | null } = {},
 ): T[] {
   const outPenalty = o.outPenalty !== undefined ? o.outPenalty : SIZE_OUT_PENALTY;
-  const cfg = o.nearMiss ?? SIZE_NEAR_MISS;
   const out: T[] = [];
   for (const p of pairs) {
-    const size = sizeGate(p.ask, p.listing, cfg);
+    const size = sizeGate(p.ask, p.listing);
     const use = spaceUseGate(p.ask, p.listing);
     if (use.verdict === "out") continue;
     if (size.verdict === "out" && outPenalty == null) continue;
@@ -349,14 +319,6 @@ export function applySizeGate<T extends AutomatchPair>(
       out.push({ ...p, reason: withNote(p.reason, use.hold.text), sizeHold: use.hold });
     } else if (size.verdict === "out") {
       out.push(penalised(p, outPenalty ?? 0, size.text));
-    } else if (size.verdict === "held") {
-      const confirm = size.hold.kind === "flex" ? o.flexConfirmed?.(p.ask.id) : undefined;
-      if (confirm) {
-        const sentence = `${size.hold.text.replace(FLEX_TAIL, "")}; the client is confirmed flexible on size`;
-        out.push({ ...p, reason: withNote(p.reason, sentence), sizeFlex: confirm });
-      } else {
-        out.push({ ...p, reason: withNote(p.reason, size.hold.text), sizeHold: size.hold });
-      }
     } else if (size.verdict === "unknown") {
       const { points, floor } = sizeUnknownPenaltyOf(p.ask, p.listing);
       const score = applySizeUnknownPenalty(p.score, points, floor);

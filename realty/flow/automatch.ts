@@ -51,15 +51,17 @@ import { applySizeUnknownPenalty, listingFloorSqft, type FlexConfirm, type SizeH
  * Bands: 75+ strong, 50–74 fair, below 50 not shown.
  *
  * Square footage (size-gate.ts) is a firm check, not a score part, and it runs before the feedback and the folding: when the request
- * names a floor area (or, failing that, a lot size), a listing well under the ask (below 75% of the least asked) is dropped from every
- * count and list. A listing a little under the ask (down to the near-miss cutoff, SIZE_NEAR_MISS) is sent as normal; one between that
- * cutoff and 75% is held for the agent to confirm the client can go smaller. A listing bigger than a maximum the client stated (up to X, no more than X, or the top of a range) is dropped; with no budget given, a listing more than 3 times the size asked is dropped too. Otherwise a bigger listing is not dropped for its size (the budget check still applies). A listing
+ * names a floor area (or, failing that, a lot size), a listing more than 30% under the ask (below 70% of the least asked, SIZE_UNDER) is
+ * dropped from every count and list. A listing within 30% under the ask (70% of the least asked or more) is a full size fit and is sent
+ * automatically with no agent confirm: one a little under the ask (under 95%) is sent with the "a little under" note. There is no
+ * hold-to-confirm band for size. A listing bigger than a maximum the client stated (up to X, no more than X, or the top of a range) is
+ * dropped; with no budget given, a listing more than 3 times the size asked is dropped too. Otherwise a bigger listing is not dropped for
+ * its size (the budget check still applies). A listing
  * with no floor area or lot size listed, or only its land area, or an unclear one (a range, or a dotted figure like "10.000"), is not
  * held: it is still matched, its note starts "Size unconfirmed", and it takes a penalty. A residential pair loses SIZE_UNKNOWN_PENALTY,
  * but never drops below FAIR because of it (a strong match can fall to FAIR). A land or commercial pair (landOrCommercialPair) loses
  * SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL, also floored at FAIR (SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL), so it is never dropped from the list because of a missing size. The penalty is kept on `penalty.sizeUnknown` so the
- * feedback can't put it back, and the pair is noted on the row (`sizeUnknown`). Once the agent confirms flexibility the held pair is sent
- * with a note (`sizeFlex`). A commercial ask for a warehouse or an office is also checked against the kind of space listed (space-use.ts): the
+ * feedback can't put it back, and the pair is noted on the row (`sizeUnknown`). A commercial ask for a warehouse or an office is also checked against the kind of space listed (space-use.ts): the
  * other kind is dropped, and a listing that shows no kind is held for the agent to check; a use hold takes no size penalty.
  * A held pair is never emailed to an agent. A request with no size is scored exactly as before. A text naming several different figures
  * for one kind stores no size for that kind (flow/size.ts): on a request it is "no size asked"; on a listing it is "no size listed", so

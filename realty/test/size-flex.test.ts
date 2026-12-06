@@ -16,16 +16,18 @@ import { PeriskopeStore, requestIdOf } from "../node/periskope-store.ts";
 import { setSizeFlex } from "../node/size-flex.ts";
 
 /**
- * "Client is flexible on size" (realty/node/size-flex.ts, app/api/realty/size-flex): the agent's confirm that a client can go smaller
- * releases the held flex matches of that ask to review and send. Invented people, listings and 555 numbers only. Nothing is sent: the
- * alert path is run with its sending switched on but its transport faked, and the CRM is a fake seam.
+ * "Client is flexible on size" (realty/node/size-flex.ts, app/api/realty/size-flex). Size no longer has a hold-to-confirm band: a figure
+ * 70% of the least asked or more is a fit and is sent with no confirm, and a figure below 70% is out. So the agent's confirm changes no
+ * size verdict, and no row is ever waiting on it. These tests pin that, and that the confirm record, its route checks and the alert path
+ * still behave. Invented people, listings and 555 numbers only. Nothing is sent: the alert path is run with its sending switched on but
+ * its transport faked, and the CRM is a fake seam.
  */
 
 const NOW = new Date("2026-12-01T12:00:00.000Z");
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(NOW.getTime() - days * DAY).toISOString();
 const OWNER = "owner@1on1.example";
-const DANA = "dana@1on1.example"; // agent 7: holds the three listings below
+const DANA = "dana@1on1.example"; // agent 7: holds the listings below
 const EVE = "eve@1on1.example"; // agent 8: holds none
 const GATE = { BOPS_LOGIN_GATE: "google", BOPS_GATE_SECRET: "x".repeat(40), BOPS_ALLOWED_EMAILS: "@1on1.example", GOOGLE_OAUTH_CLIENT_ID: "id", GOOGLE_OAUTH_CLIENT_SECRET: "secret", BOPS_PUBLIC_URL: "https://bops.example", BOPS_OWNER_EMAILS: OWNER };
 const cfg = gateConfig(GATE);
@@ -52,12 +54,17 @@ const FLAT = (over: Partial<Listing> = {}): Listing => ({
   ...over,
 });
 
-/** The ask asks for 1,000 sq ft. 780 sq ft is under the near-miss cutoff (800) but above 75%: a flex hold. 1,000 fits, and no floor area listed is unknown: sent, scored lower. */
-const FLEX = "Flex flat, Westmoorings";
+/**
+ * The ask asks for 1,000 sq ft. 780 sq ft is 78% of it: at or above 70%, so a fit ("a little under"), sent with no confirm. 690 sq ft is
+ * 69%: out, not on the list. 1,000 fits, and no floor area listed is unknown: sent, scored lower.
+ */
+const LITTLE = "Little under flat, Westmoorings";
+const SMALL = "Small flat, Westmoorings";
 const VERIFY = "Verify flat, Westmoorings";
 const FITS = "Fits flat, Westmoorings";
 const LISTINGS = [
-  FLAT({ id: "flex", title: FLEX, url: "https://1on1realtors.com/property/flex-flat", squareFeet: "780 sq ft" }),
+  FLAT({ id: "little", title: LITTLE, url: "https://1on1realtors.com/property/little-under-flat", squareFeet: "780 sq ft" }),
+  FLAT({ id: "small", title: SMALL, url: "https://1on1realtors.com/property/small-flat", squareFeet: "690 sq ft" }),
   FLAT({ id: "verify", title: VERIFY, url: "https://1on1realtors.com/property/verify-flat" }),
   FLAT({ id: "fits", title: FITS, url: "https://1on1realtors.com/property/fits-flat", squareFeet: "1,000 sq ft" }),
 ];
@@ -128,6 +135,8 @@ const flexRoute = async (root: string, body: unknown, email: string | null): Pro
   });
 };
 
+const NOT_WAITING = { status: 409, body: { error: "That match isn't waiting on a size confirm." } };
+
 test("the store: a confirm is idempotent, the first who and when stand, and clearing takes it off", () => {
   const store = new PeriskopeStore(mkdtempSync(join(tmpdir(), "size-flex-store-")));
   assert.deepEqual(store.sizeFlexConfirms(), []);
@@ -154,29 +163,26 @@ test("the store: pruning drops the confirm of a request that is gone, and keeps 
   assert.deepEqual(store.sizeFlexConfirms().map((r) => r.requestId), [REQ_1]);
 });
 
-test("an owner confirms a flex-held row: 200 and changed, and the row is released to review and send", async () => {
+test("a figure 70% of the ask (780 sq ft for 1,000) is a fit: sent with no confirm, with the little-under note, and emailable", async () => {
   const root = seeded();
-  const flex = must(rowFor(await runRows(root), REQ_1, FLEX));
-  const r = await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey }, OWNER);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { requestId: REQ_1, listingKey: flex.listingKey, flexible: true, changed: true });
-  assert.deepEqual(new PeriskopeStore(root).sizeFlexConfirms(), [{ requestId: REQ_1, by: OWNER, at: NOW.toISOString() }]);
+  const little = must(rowFor(await runRows(root), REQ_1, LITTLE));
+  assert.equal(little.sizeHold, undefined, "not held");
+  assert.equal(little.sizeFlex, undefined, "no confirm was needed or given");
+  assert.ok(little.reason.endsWith("780 sq ft floor area is a little under the 1,000 sq ft or more asked"), little.reason);
+  assert.equal(emailable([little]).length, 1, "a fit is emailable");
 });
 
-test("the agent holding the listing may confirm it; a second confirm changes nothing and the first who stands", async () => {
+test("a figure under 70% (690 sq ft for 1,000) is out: it is not on the list for either ask", async () => {
   const root = seeded();
-  const flex = must(rowFor(await runRows(root), REQ_1, FLEX));
-  const first = await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey }, DANA);
-  assert.deepEqual(first.body, { requestId: REQ_1, listingKey: flex.listingKey, flexible: true, changed: true }, "Dana holds the listing");
-  const again = await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey }, OWNER);
-  assert.deepEqual(again, { status: 200, body: { requestId: REQ_1, listingKey: flex.listingKey, flexible: true, changed: false } });
-  assert.equal(new PeriskopeStore(root).sizeFlexConfirms()[0].by, DANA, "the first who stands");
+  const pairs = await runRows(root);
+  assert.equal(rowFor(pairs, REQ_1, SMALL), undefined, "69% of the ask is out");
+  assert.equal(rowFor(pairs, REQ_2, SMALL), undefined, "and for the other renter too");
 });
 
 test("the route refuses: 401 signed out, 403 for an agent who holds no such listing, and nothing is written", async () => {
   const root = seeded();
-  const flex = must(rowFor(await runRows(root), REQ_1, FLEX));
-  const body = { requestId: REQ_1, listingKey: flex.listingKey };
+  const little = must(rowFor(await runRows(root), REQ_1, LITTLE));
+  const body = { requestId: REQ_1, listingKey: little.listingKey };
   assert.equal((await flexRoute(root, body, null)).status, 401);
   const eve = await flexRoute(root, body, EVE);
   assert.equal(eve.status, 403);
@@ -186,76 +192,51 @@ test("the route refuses: 401 signed out, 403 for an agent who holds no such list
 
 test("the route: a bad body is 400, a pair not on the page is 404, and nothing is written", async () => {
   const root = seeded();
-  const flex = must(rowFor(await runRows(root), REQ_1, FLEX));
+  const little = must(rowFor(await runRows(root), REQ_1, LITTLE));
   assert.equal((await flexRoute(root, "not json", OWNER)).status, 400);
-  assert.equal((await flexRoute(root, { requestId: "NOT-A-REQUEST-ID", listingKey: flex.listingKey }, OWNER)).status, 400);
-  assert.equal((await flexRoute(root, { requestId: REQ_1.slice(0, 23), listingKey: flex.listingKey }, OWNER)).status, 400);
+  assert.equal((await flexRoute(root, { requestId: "NOT-A-REQUEST-ID", listingKey: little.listingKey }, OWNER)).status, 400);
+  assert.equal((await flexRoute(root, { requestId: REQ_1.slice(0, 23), listingKey: little.listingKey }, OWNER)).status, 400);
   assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: "" }, OWNER)).status, 400);
-  assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey, clear: "yes" }, OWNER)).status, 400);
-  const missing = await flexRoute(root, { requestId: MISSING, listingKey: flex.listingKey }, OWNER);
+  assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: little.listingKey, clear: "yes" }, OWNER)).status, 400);
+  const missing = await flexRoute(root, { requestId: MISSING, listingKey: little.listingKey }, OWNER);
   assert.equal(missing.status, 404);
   assert.deepEqual(missing.body, { error: "That match isn't on the Automatch page." });
   assert.deepEqual(new PeriskopeStore(root).sizeFlexConfirms(), []);
 });
 
-test("the route: a row that is not waiting on a size confirm is 409 (a fitting row, a row with an unknown size), and clearing an unconfirmed row is 409", async () => {
+test("the route: no row is waiting on a size confirm, so a confirm (fit, unknown or little under) is 409 and writes nothing", async () => {
   const root = seeded();
   const pairs = await runRows(root);
+  const little = must(rowFor(pairs, REQ_1, LITTLE));
   const fits = must(rowFor(pairs, REQ_1, FITS));
   const verify = must(rowFor(pairs, REQ_1, VERIFY));
   assert.equal(verify.sizeHold, undefined, "an unknown size is not held");
   assert.equal(verify.sizeUnknown?.points, 5, "it is scored lower instead");
-  const notWaiting = { status: 409, body: { error: "That match isn't waiting on a size confirm." } };
-  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: fits.listingKey }, OWNER), notWaiting);
-  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: verify.listingKey }, OWNER), notWaiting, "an unknown size has no flex hold to confirm");
-  const flex = must(rowFor(pairs, REQ_1, FLEX));
-  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey, clear: true }, OWNER), { status: 409, body: { error: "That match isn't confirmed flexible on size." } });
-  assert.deepEqual(new PeriskopeStore(root).sizeFlexConfirms(), []);
+  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: fits.listingKey }, OWNER), NOT_WAITING);
+  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: verify.listingKey }, OWNER), NOT_WAITING, "an unknown size has nothing to confirm");
+  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: little.listingKey }, OWNER), NOT_WAITING, "a little-under fit is sent, not held");
+  assert.deepEqual(await flexRoute(root, { requestId: REQ_1, listingKey: little.listingKey, clear: true }, OWNER), { status: 409, body: { error: "That match isn't confirmed flexible on size." } });
+  assert.deepEqual(new PeriskopeStore(root).sizeFlexConfirms(), [], "nothing is written");
 });
 
-test("the effect: before the confirm the flex row is held and not emailable; after it, it has who and when and is emailable; clearing puts the hold back", async () => {
+test("the confirm changes no size verdict: a little-under fit is the same with or without a stored confirm", async () => {
   const root = seeded();
-  const held = must(rowFor(await runRows(root), REQ_1, FLEX));
-  assert.equal(held.sizeHold?.kind, "flex");
-  assert.equal(emailable([held]).length, 0, "held, so not emailable");
-
-  assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: held.listingKey }, OWNER)).status, 200);
-  const sent = must(rowFor(await runRows(root), REQ_1, FLEX));
-  assert.equal(sent.sizeHold, undefined, "no hold once confirmed");
-  assert.deepEqual(sent.sizeFlex, { by: OWNER, at: NOW.toISOString() });
-  assert.match(sent.reason, /the client is confirmed flexible on size$/);
-  assert.equal(emailable([sent]).length, 1, "confirmed, so emailable");
-
-  const cleared = await flexRoute(root, { requestId: REQ_1, listingKey: held.listingKey, clear: true }, OWNER);
-  assert.deepEqual(cleared, { status: 200, body: { requestId: REQ_1, listingKey: held.listingKey, flexible: false, changed: true } });
-  const back = must(rowFor(await runRows(root), REQ_1, FLEX));
-  assert.equal(back.sizeHold?.kind, "flex", "clearing puts the hold back");
-  assert.equal(back.sizeFlex, undefined);
-  assert.equal(emailable([back]).length, 0);
+  const before = must(rowFor(await runRows(root), REQ_1, LITTLE));
+  new PeriskopeStore(root).confirmSizeFlex([REQ_1], OWNER, NOW.toISOString());
+  const after = must(rowFor(await runRows(root), REQ_1, LITTLE));
+  assert.equal(after.sizeHold, undefined);
+  assert.equal(after.score, before.score, "the score is the same");
+  assert.equal(after.reason, before.reason, "the reason is the same");
 });
 
-test("a confirm is per ask: another request's flex hold stays held, and an unknown size is never cleared by it", async () => {
+test("the alert path: a little-under fit is an alert with no confirm; the 69% flat is never alerted or sent", async () => {
   const root = seeded();
-  const pairs = await runRows(root);
-  const flex = must(rowFor(pairs, REQ_1, FLEX));
-  assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey }, OWNER)).status, 200);
-  const after = await runRows(root);
-  assert.equal(must(rowFor(after, REQ_2, FLEX)).sizeHold?.kind, "flex", "the other request is still held");
-  const unknown = must(rowFor(after, REQ_1, VERIFY));
-  assert.equal(unknown.sizeHold, undefined, "still not held");
-  assert.equal(unknown.sizeUnknown?.points, 5, "the unknown size stays on the same ask");
-  assert.equal(unknown.sizeFlex, undefined, "and is not a flex confirm");
-  assert.deepEqual(emailable(after.filter((p) => p.ask.postId === REQ_2)).map((p) => p.listing.title), [FITS, VERIFY], "the unknown-size flat is not held, so it is emailable (scored lower)");
-});
-
-test("the alert path: a still-held row is never alerted or sent; once confirmed it is an alert", async () => {
-  const root = seeded();
-  // Sending switched on and the Resend key set (a fake value), with the transport faked: a held row must not reach it.
+  // Sending switched on and the Resend key set (a fake value), with the transport faked: nothing out of size may reach it.
   const env = { ...GATE, AUTOMATCH_ALERT_ENABLED: "1", RESEND_API_KEY: "re_test_fake_key_only" };
-  const flex = must(rowFor(await runRows(root), REQ_1, FLEX));
-  const held = await loadAutoMatchAlerts({ env, root, seam: SEAM, areas: AREAS, now: NOW });
-  assert.equal(held.alerts.some((a) => a.requestId === REQ_1 && a.listingKey === flex.listingKey), false, "a held pair is not an alert");
-  assert.equal(held.plan.send.some((a) => a.requestId === REQ_1 && a.listingKey === flex.listingKey), false, "nor queued to send");
+  const little = must(rowFor(await runRows(root), REQ_1, LITTLE));
+  const alerts = await loadAutoMatchAlerts({ env, root, seam: SEAM, areas: AREAS, now: NOW });
+  assert.equal(alerts.alerts.some((a) => a.requestId === REQ_1 && a.listingKey === little.listingKey), true, "a fit is an alert without a confirm");
+  assert.equal(alerts.alerts.some((a) => a.listingTitle === "Small, Westmoorings, 2-bed apartment"), false, "the 69% flat is not an alert");
 
   const calls: string[] = [];
   const fetch: SendFetch = async (_input, init = {}) => {
@@ -263,9 +244,20 @@ test("the alert path: a still-held row is never alerted or sent; once confirmed 
     return new Response(JSON.stringify({ id: "test-send" }), { status: 200, headers: { "content-type": "application/json" } });
   };
   await syncAutoMatchAlerts({ env, root, seam: SEAM, areas: AREAS, now: NOW, fetch });
-  assert.equal(calls.some((body) => body.includes("flex-flat") || body.includes("verify-flat")), false, "no send mentions a still-held listing");
+  assert.equal(calls.some((body) => body.includes("small-flat")), false, "no send mentions the out-of-size listing");
+});
 
-  assert.equal((await flexRoute(root, { requestId: REQ_1, listingKey: flex.listingKey }, OWNER)).status, 200);
-  const confirmed = await loadAutoMatchAlerts({ env, root, seam: SEAM, areas: AREAS, now: NOW });
-  assert.equal(confirmed.alerts.some((a) => a.requestId === REQ_1 && a.listingKey === flex.listingKey), true, "once confirmed it is an alert");
+test("a confirm is per ask and changes nothing for either: the other renter's little-under fit is sent too, and the unknown-size flat is scored lower", async () => {
+  const root = seeded();
+  const pairs = await runRows(root);
+  const little2 = must(rowFor(pairs, REQ_2, LITTLE));
+  assert.equal(little2.sizeHold, undefined, "the other request's fit is not held either");
+  const unknown = must(rowFor(pairs, REQ_1, VERIFY));
+  assert.equal(unknown.sizeUnknown?.points, 5, "the unknown size stays on the same ask");
+  assert.equal(unknown.sizeFlex, undefined, "and is not a flex confirm");
+  assert.deepEqual(
+    emailable(pairs.filter((p) => p.ask.postId === REQ_2)).map((p) => p.listing.title).sort(),
+    [FITS, LITTLE, VERIFY].sort(),
+    "every size fit or unknown-size flat is emailable; the 69% flat is not on the list",
+  );
 });

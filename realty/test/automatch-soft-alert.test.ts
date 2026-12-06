@@ -112,9 +112,9 @@ test("candidate: each rule that rules a pair out", () => {
   assert.equal(softCandidateMiss(noId, NOW), "no request id");
 });
 
-test("candidate: a pair held by the square footage gate is never a candidate", () => {
-  const held: SoftInput = { ...row(), sizeHold: { kind: "flex", text: "18,000 sq ft is 10% under the 20,000 sq ft or more asked: confirm the client can go smaller before sending" } };
-  assert.equal(softCandidateMiss(held, NOW), "held for the square footage check");
+test("candidate: a pair held by the kind-of-space gate is never a candidate", () => {
+  const held: SoftInput = { ...row(), sizeHold: { kind: "use", text: "Kind of space not stated: confirm it is warehouse or storage space before sending" } };
+  assert.equal(softCandidateMiss(held, NOW), "held for the kind of space check");
   assert.equal(buildSoftAutoMatchAlerts([held], OPTS).alerts.length, 0);
   assert.equal(buildSoftAutoMatchAlerts([row(), { ...held, ask: { ...held.ask, postId: "bbbbbbbbbbbbbbbbbbbbbbbb" }, listingKey: "url:https://1on1realtors.com/property/other" }], OPTS).alerts.length, 1, "the held one is dropped, the other stays");
 });

@@ -201,7 +201,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
     return m ? requestIdOf(m) : null;
   };
   const store = new PeriskopeStore(root);
-  // The agent's "client is flexible on size" confirms (size-flex.ts), read once: a flex hold of a confirmed ask is sent with a note.
+  // The agent's "client is flexible on size" confirms (size-flex.ts), read once. No size is held for flexibility any more, so applySizeGate ignores them.
   const confirmed = new Map(store.sizeFlexConfirms().map((r) => [r.requestId, { by: r.by, at: r.at }] as const));
   const flexConfirmed = (askId: string): FlexConfirm | undefined => {
     const requestId = postIdOf(askId);

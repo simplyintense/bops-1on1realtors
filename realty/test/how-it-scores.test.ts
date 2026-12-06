@@ -53,14 +53,16 @@ test("the guide's thresholds, weights and penalties are the live scoring constan
   assert.ok(g.teachAndFeedback.some((line) => line.includes(String(NEARBY_WRONG_AREA_POINTS))));
 });
 
-test("the square footage copy: an unknown size is still matched with the live penalties; a far-out size is left out; a little under is held", () => {
+test("the square footage copy: an unknown size is still matched with the live penalties; a far-out size is left out; a little under is sent as a fit", () => {
   const line = howItScoresGuide().noPenalty.find((l) => l.startsWith("Square footage is a check"));
   assert.ok(line, "one square footage line");
   assert.ok(line.includes(`takes ${SIZE_UNKNOWN_PENALTY} points off`), "the residential penalty, from the constant");
   assert.ok(line.includes(`takes ${SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL} points off`), "the land and commercial penalty, from the constant");
   assert.ok(line.includes("is still matched"), "an unknown size is not held");
   assert.ok(line.includes("left out"), "a known far-out size is left out (SIZE_OUT_PENALTY is null)");
-  assert.ok(line.includes("held until the agent confirms"), "a little under is held until confirmed");
+  assert.ok(line.includes("a little under the ask says so"), "a figure a little under the ask is a fit with the note");
+  assert.ok(line.includes("sent automatically"), "a figure within 30% under the ask is sent with no confirm");
+  assert.doesNotMatch(line, /held until the agent confirms|confirm the client can go smaller/, "no hold-to-confirm band for size");
   assert.ok(line.includes("also never dropping a match below Fair, so it stays listed"), "a land or commercial unknown size is floored at Fair, never dropped");
   assert.doesNotMatch(line, /with no floor, so that match can drop below Fair/, "the land/commercial penalty is no longer unfloored");
   assert.doesNotMatch(line, /verif/, "no verify hold any more");
@@ -176,14 +178,16 @@ test("the Budget copy says 30% both ways: full at or under the budget, up to 30%
   assert.equal(price.detail.includes("20%"), false, "no 20% left in the budget copy");
 });
 
-test("the Square footage copy names the stated maximum and the 3 times rule, and keeps the 75% and hold sentences", () => {
+test("the Square footage copy names the 30% and 70% rule, the stated maximum and the 3 times rule, and has no hold band", () => {
   const sq = howItScoresGuide().noPenalty.find((s) => s.startsWith("Square footage is a check"));
   assert.ok(sq, "the square footage line is in the guide");
   assert.match(sq, /A listing bigger than a maximum the client stated \("up to X", "no more than X", or the top of a range\) is left out\./);
   assert.match(sq, /When the request gives no budget, a listing bigger than 3 times the size asked is left out\./);
   assert.match(sq, /Otherwise a bigger listing is not left out for its size, and the budget check still applies\./);
-  assert.match(sq, /below 75% of the least asked/, "the 75% line is kept");
-  assert.match(sq, /held until the agent confirms the client can go smaller/, "the hold sentence is kept");
+  assert.match(sq, /more than 30% under the ask \(below 70% of the least asked\)/, "the 30% line, as 70% of the least asked");
+  assert.match(sq, /within 30% under the ask \(70% of the least asked or more\) is a fit and is sent automatically, with no confirm needed/, "the fit line");
+  assert.match(sq, /one a little under the ask says so/, "the little-under note");
+  assert.doesNotMatch(sq, /75%|near-miss|held until|confirm the client can go smaller/, "no 75% line, no near miss, no hold to confirm");
 });
 
 test("the Budget and Square footage copy and the whole guide never use a banned word (CC, BCC, Miles, Bops, Periskope, group, finished, unfinished)", () => {
