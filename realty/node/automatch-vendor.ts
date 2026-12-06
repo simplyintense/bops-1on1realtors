@@ -20,8 +20,9 @@ import type { SearchRow } from "./search-store.ts";
  * automatch-client: the offered property is the one listing, and each buyer or request is an ask scored against it. The same rules
  * as everywhere: fitsOurListing decides who is eligible, automatchPairs scores the place and the rest, and FAIR is the cut.
  * CRM client sizes are a firm check here (size-gate.ts): a client's size ask is applied to the offered floor area (`square_feet`, when
- * the offer gives one). A client who can't take the size is dropped; one who might is held with `size_hold` for the agent (a flexible or
- * kind-of-space hold), unless the CRM's own confirm says they are flexible. An offer with no floor area (or an unclear one) is not held:
+ * the offer gives one). A client who can't take the size (more than 30% under their minimum, or past a stated maximum) is dropped; an offer
+ * within 30% under the minimum is sent as a fit, with no hold for size. Only a kind-of-space hold (`size_hold`) is shown to the agent. An
+ * offer with no floor area (or an unclear one) is not held:
  * the sized client is still matched, scored lower, and carries `size_unconfirmed: true`. Each result list is ordered by score, then
  * stable-partitioned so the confirmed-size matches come first and the unconfirmed ones after (confirmedSizeFirst).
  * Server to server, proving itself by Authorization: Bearer <BOPS_AUTOMATCH_TOKEN> (automatchAuthReply). Not behind the Google gate
@@ -203,7 +204,7 @@ function offerOf(b: Record<string, unknown>): Offer | { error: string } {
       status: "active",
       url: "",
       propertyKind: propertyKindFromCrm(listingType, propertyType) ?? undefined,
-      // The offered floor area, optional (sq ft, or text such as "5,000 sq ft"). Without it the size check holds a sized client.
+      // The offered floor area, optional (sq ft, or text such as "5,000 sq ft"). Without it the sized client is scored lower, not held.
       squareFeet: squareFeet ?? null,
     },
   };
@@ -297,7 +298,7 @@ async function matchClients(clients: CrmClientDemand[], listing: Listing, ctx: S
     }),
   );
   const pairs = await automatchPairs(asks, [listing], ctx.areas, now, ctx.knowledge);
-  // The size gate: a pair the client can't take is dropped; a held one stays, unless the CRM's own confirm says the client is flexible.
+  // The size gate: a pair the client can't take (30% or more under the minimum, or past a maximum) is dropped; no size is held for flexibility.
   const gated = applySizeGate(pairs, {
     flexConfirmed: (askId) => {
       const client = owner.get(askId)?.client;
@@ -332,7 +333,7 @@ function clientMatchOf({ pair, lead }: { pair: AutomatchPair; lead: Lead }) {
     reasons: [pair.reason],
     agent_id: c.agentId == null ? null : String(c.agentId),
     status: c.status,
-    // Held for the agent's size check (a flexible or kind-of-space hold): the hold's sentence. Absent for an un-held match.
+    // Held for the agent's kind-of-space check: the hold's sentence. Absent for an un-held match.
     ...(pair.sizeHold ? { size_hold: pair.sizeHold.text } : {}),
     // The offer's size can't be compared: the match is scored lower. Absent when the size is confirmed or not asked.
     ...(pair.sizeUnknown ? { size_unconfirmed: true } : {}),

@@ -421,26 +421,35 @@ test("a refused size tier is not tried again within 10 minutes, and is after", a
 /** A buyer asking for a floor area of at least `min` sq ft (the CRM's size columns, as clientDemand gives them). */
 const SIZED = (over: Partial<CrmClientDemand> = {}): CrmClientDemand => CLIENT({ sizeMin: 20_000, sizeMax: null, sizeUnit: "sq_ft", sizeAreaType: "floor", ...over });
 
-test("a client asking 20,000 sq ft minimum: a 5,000 sq ft offer is out; 18,000 is held with size_hold and shown", async () => {
+test("a client asking 20,000 sq ft minimum: a 5,000 sq ft offer is out; 13,800 is out; 14,000 and 18,000 are sent a little under, with no size_hold", async () => {
   const out = await run({ ...WEST_HILLS_FLAT, square_feet: 5_000 }, { clients: [SIZED()], demand: [] });
   assert.deepEqual(clientIds(out), []);
   assert.equal(metaOf(out).crm_candidates, 1, "still a candidate, dropped by the size gate");
 
-  const held = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED()], demand: [] });
-  assert.deepEqual(clientIds(held), ["client-1"]);
-  assert.equal(clientsOf(held)[0].size_hold, "18,000 sq ft is 10% under the 20,000 sq ft or more asked: confirm the client can go smaller before sending");
-  assert.match(clientsOf(held)[0].reasons[0], /18,000 sq ft is 10% under/);
+  const under70 = await run({ ...WEST_HILLS_FLAT, square_feet: 13_800 }, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(under70), [], "69% of the ask is out");
+
+  const line = await run({ ...WEST_HILLS_FLAT, square_feet: 14_000 }, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(line), ["client-1"], "70% of the ask is sent");
+  assert.equal("size_hold" in clientsOf(line)[0], false, "not held");
+  assert.match(clientsOf(line)[0].reasons[0], /14,000 sq ft floor area is a little under the 20,000 sq ft or more asked/);
+
+  const sent = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED()], demand: [] });
+  assert.deepEqual(clientIds(sent), ["client-1"]);
+  assert.equal("size_hold" in clientsOf(sent)[0], false, "18,000 is a fit, not held");
+  assert.match(clientsOf(sent)[0].reasons[0], /18,000 sq ft floor area is a little under the 20,000 sq ft or more asked/);
 });
 
-test("a flexible-confirmed client gets 18,000 sq ft without size_hold, with a note; a flag with no confirm time is still held", async () => {
+test("the client's flexibility flag changes nothing for size: 18,000 is sent with no size_hold, flagged or not; the staff uuid is never in the reply", async () => {
   const confirmed = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED({ sizeFlexible: true, sizeFlexibleAt: CONFIRMED_AT, sizeFlexibleBy: SIZE_UUID })], demand: [] });
   assert.deepEqual(clientIds(confirmed), ["client-1"]);
   assert.equal("size_hold" in clientsOf(confirmed)[0], false);
-  assert.match(clientsOf(confirmed)[0].reasons[0], /the client is confirmed flexible on size/);
+  assert.match(clientsOf(confirmed)[0].reasons[0], /18,000 sq ft floor area is a little under/);
   assert.equal(JSON.stringify(confirmed).includes(SIZE_UUID), false, "the staff uuid is never in the reply");
 
   const flagOnly = await run({ ...WEST_HILLS_FLAT, square_feet: 18_000 }, { clients: [SIZED({ sizeFlexible: true, sizeFlexibleAt: null })], demand: [] });
-  assert.ok(clientsOf(flagOnly)[0].size_hold, "held");
+  assert.deepEqual(clientIds(flagOnly), ["client-1"]);
+  assert.equal("size_hold" in clientsOf(flagOnly)[0], false, "no size hold, with or without the flag");
 });
 
 test("an offer with no floor area is not held: the sized client is matched, scored 5 lower, with size_unconfirmed", async () => {

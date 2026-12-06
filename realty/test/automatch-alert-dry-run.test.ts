@@ -35,7 +35,7 @@ const row = (over: Partial<DryRunRow> & { askId?: string; postId?: string | null
 test("a would-alert pair is strong, not held by the size gate, and not one of our agents' asks", () => {
   assert.equal(isWouldAlert(row()), true);
   assert.equal(isWouldAlert(row({ band: "fair", score: 60 })), false, "fair is never would-alert");
-  assert.equal(isWouldAlert(row({ sizeHold: { kind: "flex" } })), false, "held");
+  assert.equal(isWouldAlert(row({ sizeHold: { kind: "use" } })), false, "held");
   assert.equal(isWouldAlert(row({ ourAgent: true })), false, "our agent's own ask");
 });
 
@@ -68,7 +68,7 @@ test("held pairs are never in the would-alert set, but they count as held", () =
 });
 
 test("a held pair that clears its hold shows as new; a pair that gets held shows as dropped", () => {
-  const heldBefore = snapshotOf([row({ sizeHold: { kind: "flex" } })], { strong: 1, fair: 0 }, AT);
+  const heldBefore = snapshotOf([row({ sizeHold: { kind: "use" } })], { strong: 1, fair: 0 }, AT);
   const clear = snapshotOf([row()], { strong: 1, fair: 0 }, AT);
   assert.deepEqual(diffSnapshots(heldBefore, clear).added.map((r) => r.key), ["req-aaa|L-100"]);
   assert.equal(exitCodeOf(diffSnapshots(heldBefore, clear)), 2);
