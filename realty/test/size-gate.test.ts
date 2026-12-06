@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askOf, bandOf, FAIR, reapplyPenalties, totalScore, type AutomatchAsk, type AutomatchPair, type DemandRow, scorePair } from "../flow/automatch.ts";
 import { MemoryAreaResolver } from "../flow/areas.ts";
-import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, SIZE_ABOUT, SIZE_FLEX, SIZE_IS_FROM_NOTE, SIZE_OUT_PENALTY, SIZE_OVER_RANGE, SIZE_OVER_SINGLE, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
+import { applySizeGate, applySizeUnknownPenalty, clientFlexConfirm, clientSizeAsk, confirmedSizeFirst, emailable, type FlexConfirm, holdLabel, knownSizeFigure, landOrCommercialPair, listingFloorSqft, searchSizeFilterVerdict, sizeBand, sizeFilterVerdict, sizeGate, sizeUnconfirmedMayBeEmailed, nearMissFloor, type NearMiss, SIZE_ABOUT, SIZE_FLEX, SIZE_IS_FROM_NOTE, SIZE_NEAR_MISS, SIZE_OUT_PENALTY, SIZE_UNKNOWN_FLOOR_LAND_COMMERCIAL, SIZE_UNKNOWN_PENALTY, SIZE_UNKNOWN_PENALTY_LAND_COMMERCIAL } from "../flow/size-gate.ts";
 import { askedSizeLabel, sqftLabel, type Size } from "../flow/size.ts";
 import type { Listing } from "../flow/source.ts";
 import { automatchRun, type AutomatchRow } from "../node/automatch.ts";
@@ -87,7 +87,7 @@ test("Wendy's example, rent and sale: about 20,000 sq ft warehouse, floor area, 
     [20_000, "fits"],
     [24_000, "fits"],
     [30_000, "fits"],
-    [60_000, "out"],
+    [60_000, "fits"],
   ];
   for (const listingType of ["rent", "sale"] as const) {
     for (const [sqft, want] of cases) {
@@ -105,50 +105,115 @@ test("a range asked, 10,000 to 25,000 sq ft: 9,800 fits, 8,000 held, 7,000 out, 
   assert.equal(at(7_000), "out");
   assert.equal(at(25_000), "fits");
   assert.equal(at(31_000), "fits");
-  assert.equal(at(32_000), "out");
+  assert.equal(at(32_000), "fits", "a bigger space is not out; it is 'bigger than' the range");
 });
 
-test("a narrow range, 5,000 to 5,500 sq ft: 700 out, 6,800 fits, 7,000 out", () => {
+test("a bigger space is never left out for its size: 10,000 for 5,000, 60,000 for 20,000, and past a range's top; the sentence says bigger only for a stated maximum", () => {
+  assert.deepEqual(sizeGate({ floor: FLOOR(5_000) }, WAREHOUSE({ squareFeet: "10,000 sq ft" })), { verdict: "fits", text: "10,000 sq ft floor area fits the 5,000 sq ft or more asked" });
+  assert.equal(sizeGate({ lot: FLOOR(5_000) }, LAND({ lotSqft: 10_000 })).verdict, "fits", "a lot bigger than asked is a fit too");
+  assert.deepEqual(sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "60,000 sq ft" })), { verdict: "fits", text: "60,000 sq ft floor area fits the 20,000 sq ft or more asked" });
+  const past = sizeGate({ floor: FLOOR(10_000, 25_000) }, WAREHOUSE({ squareFeet: "40,000 sq ft" }));
+  assert.deepEqual(past, { verdict: "fits", text: "40,000 sq ft floor area is bigger than asked (10,000 sq ft to 25,000 sq ft)" });
+  const lotPast = sizeGate({ lot: FLOOR(43_560, 87_120) }, LAND({ lotSqft: 200_000 }));
+  assert.equal(lotPast.verdict, "fits");
+  assert.match(lotPast.verdict === "fits" ? lotPast.text : "", /is bigger than asked \(.*\)$/, "a lot past a stated maximum says bigger");
+  assert.equal(sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "60,000 sq ft", sizeIsFrom: true })).verdict, "fits");
+});
+
+test("a near miss: 800 sq ft for 1,000 is sent as a fit, 'a little under'; 799 and 750 are held; 749 is out", () => {
+  const ask = { floor: FLOOR(1_000) };
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "800 sq ft" })), { verdict: "fits", text: "800 sq ft floor area is a little under the 1,000 sq ft or more asked" });
+  assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "799 sq ft" })), "held flex");
+  assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "750 sq ft" })), "held flex");
+  assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "749 sq ft" })), "out");
+  const [sent] = applySizeGate([flexPair("near", WAREHOUSE({ id: "near", squareFeet: "800 sq ft" }), { floor: FLOOR(1_000) })]);
+  assert.equal(sent.sizeHold, undefined, "a near miss is not held");
+  assert.ok(sent.reason.endsWith("800 sq ft floor area is a little under the 1,000 sq ft or more asked"), sent.reason);
+});
+
+test("19,000 for 20,000 (95%) is a plain fit; 20,000 is a plain fit; 18,000 is still held", () => {
+  const ask = { floor: FLOOR(20_000) };
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "19,000 sq ft" })), { verdict: "fits", text: "19,000 sq ft floor area fits the 20,000 sq ft or more asked" });
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "20,000 sq ft" })), { verdict: "fits", text: "20,000 sq ft floor area fits the 20,000 sq ft or more asked" });
+  assert.equal(bandOfGate(ask, WAREHOUSE({ squareFeet: "18,000 sq ft" })), "held flex");
+});
+
+test("nearMissFloor: A (200 sq ft) is 800 for 1,000 and 19,000 for 20,000; the 95% line and the 75% line bound it", () => {
+  assert.deepEqual(SIZE_NEAR_MISS, { sqft: 200, pct: 0 }, "default A");
+  assert.equal(nearMissFloor(1_000), 800);
+  assert.equal(nearMissFloor(20_000), 19_000);
+  assert.equal(nearMissFloor(20_000, { sqft: 0, pct: 0 }), 19_000, "no allowance: the 95% line");
+  assert.equal(nearMissFloor(20_000, { sqft: 50_000, pct: 0 }), 15_000, "a huge allowance is clamped at 75%");
+  assert.equal(nearMissFloor(20_000, { sqft: 0, pct: 0.3 }), 15_000, "a 30% allowance is clamped at 75%");
+  assert.equal(nearMissFloor(20_000, { sqft: 0, pct: 0 }) <= 20_000 * (1 - SIZE_ABOUT), true, "never above 95%");
+});
+
+test("nearMissFloor: B (20% of the ask, no fixed sq ft) is 16,000 for 20,000 and 800 for 1,000; hybrid (200 sq ft or 20%, the larger) is 16,000 and 800", () => {
+  const B: NearMiss = { sqft: 0, pct: 0.2 };
+  const hybrid: NearMiss = { sqft: 200, pct: 0.2 };
+  assert.equal(nearMissFloor(20_000, B), 16_000);
+  assert.equal(nearMissFloor(1_000, B), 800);
+  assert.equal(nearMissFloor(20_000, hybrid), 16_000, "20% of 20,000 is 4,000, more than 200");
+  assert.equal(nearMissFloor(1_000, hybrid), 800, "20% of 1,000 is 200, the same as the fixed 200");
+  assert.equal(nearMissFloor(1_000, { sqft: 0, pct: 0.3 }), 750, "clamped at 75%");
+});
+
+test("sizeBand and sizeGate take an explicit near-miss config: B puts 16,000 in the fit band, A holds it", () => {
+  const B: NearMiss = { sqft: 0, pct: 0.2 };
+  assert.equal(sizeBand(16_000, FLOOR(20_000), false, B), "fits");
+  assert.equal(sizeBand(15_999, FLOOR(20_000), false, B), "flex");
+  assert.equal(sizeBand(15_000, FLOOR(20_000), false, B), "flex");
+  assert.equal(sizeBand(14_999, FLOOR(20_000), false, B), "under");
+  assert.equal(sizeBand(16_000, FLOOR(20_000)), "flex", "the default A holds it");
+  assert.equal(sizeBand(16_000, FLOOR(20_000), true, B), "fits", "from is fits whatever the config");
+  assert.equal(sizeGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "16,000 sq ft" }), B).verdict, "fits");
+  assert.equal(bandOfGate({ floor: FLOOR(20_000) }, WAREHOUSE({ squareFeet: "16,000 sq ft" })), "held flex");
+  const pair = flexPair("b", WAREHOUSE({ id: "b16", squareFeet: "16,000 sq ft" }));
+  assert.equal(applySizeGate([pair])[0].sizeHold?.kind, "flex", "the default A holds it");
+  assert.equal(applySizeGate([pair], { nearMiss: B })[0].sizeHold, undefined, "the nearMiss option sends it as a fit");
+});
+
+test("a narrow range, 5,000 to 5,500 sq ft: 700 out; 6,800 and 7,000 fit (the latter is bigger than the range)", () => {
   const ask = { floor: FLOOR(5_000, 5_500) };
   const at = (sqft: number) => bandOfGate(ask, WAREHOUSE({ squareFeet: `${sqft} sq ft` }));
   assert.equal(at(700), "out");
   assert.equal(at(6_800), "fits");
-  assert.equal(at(7_000), "out");
+  assert.equal(at(7_000), "fits");
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "7,000 sq ft" })), { verdict: "fits", text: "7,000 sq ft floor area is bigger than asked (5,000 sq ft to 5,500 sq ft)" });
 });
 
-test("a maximum alone, up to 5,000 sq ft: 1,000 fits, 6,000 fits, 6,300 out (no lower limit)", () => {
+test("a maximum alone, up to 5,000 sq ft: 1,000 fits, 6,000 fits, 6,300 fits and is bigger than the maximum (no lower limit)", () => {
   const ask = { floor: FLOOR(null, 5_000) };
   const at = (sqft: number) => bandOfGate(ask, WAREHOUSE({ squareFeet: `${sqft} sq ft` }));
   assert.equal(at(1_000), "fits");
   assert.equal(at(6_000), "fits");
-  assert.equal(at(6_300), "out");
+  assert.equal(at(6_300), "fits");
+  const bigger = sizeGate(ask, WAREHOUSE({ squareFeet: "6,300 sq ft" }));
+  assert.deepEqual(bigger, { verdict: "fits", text: "6,300 sq ft floor area is bigger than asked (up to 5,000 sq ft)" });
 });
 
-test("the band's boundaries: the constants give 95%, 75%, the range cap (+25%) and the single cap (+50%)", () => {
+test("the band's boundaries: the near-miss floor is 95% by default, the flex line 75%; there is no over band", () => {
   assert.equal(SIZE_ABOUT, 0.05);
   assert.equal(SIZE_FLEX, 0.25);
-  assert.equal(SIZE_OVER_RANGE, 0.25);
-  assert.equal(SIZE_OVER_SINGLE, 0.5);
   assert.equal(sizeBand(19_000, FLOOR(20_000)), "fits", "exactly 95% fits");
   assert.equal(sizeBand(18_999, FLOOR(20_000)), "flex");
   assert.equal(sizeBand(15_000, FLOOR(20_000)), "flex", "exactly 75% is flexible, not out");
   assert.equal(sizeBand(14_999, FLOOR(20_000)), "under");
-  assert.equal(sizeBand(30_000, FLOOR(20_000)), "fits", "exactly 150% of a single figure is still a fit");
-  assert.equal(sizeBand(30_001, FLOOR(20_000)), "over");
-  assert.equal(sizeBand(31_250, FLOOR(10_000, 25_000)), "fits", "exactly 125% of a range's top is still a fit");
-  assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000)), "over");
+  assert.equal(sizeBand(30_000, FLOOR(20_000)), "fits");
+  assert.equal(sizeBand(30_001, FLOOR(20_000)), "fits", "a bigger space is a fit, not over");
+  assert.equal(sizeBand(1_000_000, FLOOR(20_000)), "fits");
+  assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000)), "fits", "past a range's top is a fit too");
 });
 
-
-test("sizeIsFrom: a figure below the ask is fits, never flex or under; over still drops it", () => {
+test("sizeIsFrom: a figure below the ask is fits, never flex or under; a bigger one is fits too", () => {
   const asked = FLOOR(20_000);
   assert.equal(sizeBand(14_999, asked, true), "fits", "well under 75% still fits when it is the smallest unit");
   assert.equal(sizeBand(15_000, asked, true), "fits");
   assert.equal(sizeBand(18_999, asked, true), "fits");
   assert.equal(sizeBand(19_000, asked, true), "fits");
   assert.equal(sizeBand(30_000, asked, true), "fits");
-  assert.equal(sizeBand(30_001, asked, true), "over", "the smallest unit past the cap is still over");
-  assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000), true), "over");
+  assert.equal(sizeBand(30_001, asked, true), "fits", "the smallest unit past the old cap is a fit now");
+  assert.equal(sizeBand(31_251, FLOOR(10_000, 25_000), true), "fits");
   // Without the flag, the bands are unchanged.
   assert.equal(sizeBand(14_999, asked), "under");
   assert.equal(sizeBand(18_999, asked), "flex");
@@ -165,10 +230,9 @@ test("sizeIsFrom on a floor or lot ask: below the ask is a fit, never held or ou
   const heldWithout = sizeGate(floorAsk, WAREHOUSE({ squareFeet: "16,000 sq ft", sizeBasis: "floor" }));
   assert.equal(heldWithout.verdict, "held");
   assert.equal(sizeGate(floorAsk, WAREHOUSE({ squareFeet: "16,000 sq ft", sizeIsFrom: true, sizeBasis: "floor" })).verdict, "fits");
-  const over = sizeGate(floorAsk, WAREHOUSE({ squareFeet: "40,000 sq ft", sizeIsFrom: true, sizeBasis: "floor" }));
-  assert.equal(over.verdict, "out");
-  assert.match(over.verdict === "out" ? over.text : "", /far bigger/);
-  assert.equal((over.verdict === "out" ? over.text : "").toLowerCase().includes("from"), false);
+  const big = sizeGate(floorAsk, WAREHOUSE({ squareFeet: "40,000 sq ft", sizeIsFrom: true, sizeBasis: "floor" }));
+  assert.deepEqual(big, { verdict: "fits", text: "40,000 sq ft floor area fits the 20,000 sq ft or more asked" });
+  assert.equal((big.verdict === "fits" ? big.text : "").toLowerCase().includes("from"), false);
 
   const lotAsk = { lot: FLOOR(10_000) };
   const smallLot = LAND({ lotSqft: 5_000, sizeIsFrom: true });
@@ -237,7 +301,7 @@ test("the lot's sentence says lot and names the figures as they read: 'X lot is 
   assert.equal(g.verdict === "held" ? g.hold.text : "", "0.92 acres is 8% under the 1 acre or more asked: confirm the client can go smaller before sending");
 });
 
-test("the floor area sentences read as staff expect: fits, held flex, too small, far bigger", () => {
+test("the floor area sentences read as staff expect: fits, held flex, too small; a bigger space fits with its plain sentence", () => {
   const ask = { floor: FLOOR(20_000) };
   const fit = sizeGate(ask, WAREHOUSE({ squareFeet: "20,000 sq ft" }));
   assert.deepEqual(fit, { verdict: "fits", text: "20,000 sq ft floor area fits the 20,000 sq ft or more asked" });
@@ -247,7 +311,20 @@ test("the floor area sentences read as staff expect: fits, held flex, too small,
     hold: { kind: "flex", text: "18,000 sq ft is 10% under the 20,000 sq ft or more asked: confirm the client can go smaller before sending" },
   });
   assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "10,000 sq ft" })), { verdict: "out", text: "10,000 sq ft is too small for the 20,000 sq ft or more asked" });
-  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "60,000 sq ft" })), { verdict: "out", text: "60,000 sq ft is far bigger than the 20,000 sq ft or more asked" });
+  assert.deepEqual(sizeGate(ask, WAREHOUSE({ squareFeet: "60,000 sq ft" })), { verdict: "fits", text: "60,000 sq ft floor area fits the 20,000 sq ft or more asked" });
+});
+
+test("the budget is still a score part, not a size check: a listing at twice the budget loses its 25 price points, and the size gate keeps its bigger space", () => {
+  // FLAT_ASK is a 2-bed rental at a 10,000 budget. The price part is full at or under the budget and 0 at 20% over (automatch.ts).
+  const ask = FLAT_ASK({ floor: FLOOR(5_000) });
+  const inBudget = scoredWith(ask, FLAT({ id: "in-budget", price: 9_000, squareFeet: "10,000 sq ft" }));
+  const overBudget = scoredWith(ask, FLAT({ id: "over-budget", price: 20_000, squareFeet: "10,000 sq ft" }));
+  assert.equal(inBudget.parts.price - overBudget.parts.price, 25, "the whole price part is the difference");
+  assert.equal(overBudget.parts.price, 0, "twice the budget is past 20% over: no price points");
+  assert.ok(overBudget.score < inBudget.score, "the budget moves the score");
+  const [kept] = applySizeGate([overBudget]);
+  assert.equal(kept?.listing.id, "over-budget", "the bigger space is not dropped for its size");
+  assert.equal(kept?.sizeHold, undefined);
 });
 
 test("no size asked: verdict none, and the pair is untouched by the gate (score and reason as before)", async () => {
@@ -343,9 +420,10 @@ function fakeSeam(listings: Listing[], agents: SeamAgent[]): CrmSeam {
   };
 }
 
-test("the alert path: a far-too-big pair is never turned into an agent alert; a listing with no floor area is scored lower and still alerted; the gate off keeps all three", async () => {
-  // A strong 2-bed rental in Westmoorings asking for about 1,000 sq ft. Three listings: one with no floor area listed (unknown: scored
-  // 5 lower, still strong, so alerted), one at 1,000 sq ft (fits, so it is alerted), one at 5,000 sq ft (far too big, dropped).
+test("the alert path: a well-under pair is never turned into an agent alert; a bigger one is kept; a listing with no floor area is scored lower and still alerted; the gate off keeps all four", async () => {
+  // A strong 2-bed rental in Westmoorings asking for about 1,000 sq ft. Four listings: one with no floor area listed (unknown: scored
+  // 5 lower, still strong, so alerted), one at 1,000 sq ft (fits, so it is alerted), one at 500 sq ft (under 75%: dropped), one at
+  // 5,000 sq ft (a bigger space: not dropped for its size, so alerted).
   const root = storeRoot([
     {
       messageId: "msg-size-1",
@@ -367,23 +445,28 @@ test("the alert path: a far-too-big pair is never turned into an agent alert; a 
   const listings = [
     FLAT({ id: "no-size", title: "No size flat, Westmoorings", url: "https://1on1realtors.com/property/no-size" }),
     FLAT({ id: "fits", title: "Fits flat, Westmoorings", url: "https://1on1realtors.com/property/fits", squareFeet: "1,000 sq ft" }),
+    FLAT({ id: "small", title: "Small flat, Westmoorings", url: "https://1on1realtors.com/property/small", squareFeet: "500 sq ft" }),
     FLAT({ id: "big", title: "Big flat, Westmoorings", url: "https://1on1realtors.com/property/big", squareFeet: "5,000 sq ft" }),
   ];
   const seam = fakeSeam(listings, [OWNER_AGENT]);
   const env = { BOPS_PUBLIC_URL: "https://bops.example" };
 
   const gated = await automatchRun({ env, root, seam, areas: AREAS, now: NOW });
-  assert.deepEqual(gated.result.pairs.map((p: AutomatchRow) => p.listing.title).sort(), ["Fits flat, Westmoorings", "No size flat, Westmoorings"], "the far-too-big listing is gone from the desk");
+  assert.deepEqual(
+    gated.result.pairs.map((p: AutomatchRow) => p.listing.title).sort(),
+    ["Big flat, Westmoorings", "Fits flat, Westmoorings", "No size flat, Westmoorings"],
+    "the well-under listing is gone from the desk; the bigger one is kept",
+  );
   const held = gated.result.pairs.find((p: AutomatchRow) => p.listing.title === "No size flat, Westmoorings");
   assert.equal(held?.sizeHold, undefined, "the listing with no floor area is not held");
   assert.equal(held?.sizeUnknown?.points, 5, "it is scored lower instead, with the note");
 
   const alertsGated = await loadAutoMatchAlerts({ env, root, seam, areas: AREAS, now: NOW });
   const titles = alertsGated.alerts.map((a) => a.listingTitle).sort();
-  assert.deepEqual(titles, ["Fits, Westmoorings, 2-bed apartment", "No size, Westmoorings, 2-bed apartment"], "the fitting one and the unknown-size one (still strong) are alerted; the far-too-big one is not");
+  assert.deepEqual(titles, ["Big, Westmoorings, 2-bed apartment", "Fits, Westmoorings, 2-bed apartment", "No size, Westmoorings, 2-bed apartment"], "the fitting, bigger and unknown-size ones (still strong) are alerted; the well-under one is not");
 
   const ungated = await automatchRun({ env, root, seam, areas: AREAS, now: NOW, sizeGate: false });
-  assert.equal(ungated.result.pairs.length, 3, "with the gate off (the dry run), all three pairs are there, unmarked");
+  assert.equal(ungated.result.pairs.length, 4, "with the gate off (the dry run), all four pairs are there, unmarked");
   assert.ok(ungated.result.pairs.every((p: AutomatchRow) => p.sizeHold === undefined));
 });
 
@@ -416,27 +499,28 @@ test("the dry run compares the gate off and on: the excluded and held counts, th
   const listings = [
     FLAT({ id: "no-size", title: "No size flat, Westmoorings", url: "https://1on1realtors.com/property/no-size" }),
     FLAT({ id: "fits", title: "Fits flat, Westmoorings", url: "https://1on1realtors.com/property/fits", squareFeet: "1,000 sq ft" }),
+    FLAT({ id: "small", title: "Small flat, Westmoorings", url: "https://1on1realtors.com/property/small", squareFeet: "500 sq ft" }),
     FLAT({ id: "big", title: "Big flat, Westmoorings", url: "https://1on1realtors.com/property/big", squareFeet: "5,000 sq ft" }),
   ];
   const seam = fakeSeam(listings, [OWNER_AGENT]);
   const first = await sizeGateDryRun({ root, seam, areas: AREAS });
-  assert.deepEqual(first.before, { strong: 3, fair: 0 }, "the gate off: all three pairs");
-  assert.deepEqual(first.after, { strong: 2, fair: 0 }, "the gate on: the far-too-big one is gone");
-  assert.equal(first.byBand.strong["excluded over"], 1);
+  assert.deepEqual(first.before, { strong: 4, fair: 0 }, "the gate off: all four pairs");
+  assert.deepEqual(first.after, { strong: 3, fair: 0 }, "the gate on: the well-under one is gone; the bigger one stays");
+  assert.equal(first.byBand.strong["excluded under"], 1);
   assert.equal(first.byBand.strong["scored lower"], 1);
-  assert.equal(first.byBand.strong.unchanged, 1);
+  assert.equal(first.byBand.strong.unchanged, 2, "the fit and the bigger space are unchanged");
   assert.equal(first.strongNotEmailed, 1, "only the excluded pair would not be emailed: the unknown-size one is scored lower and still sent");
   assert.equal(first.sample.length, 2, "the changed pairs, up to the sample size");
 
   const askId = first.compared[0].ask.id;
   const second = await sizeGateDryRun({ root, seam, areas: AREAS, asks: [askId] });
-  assert.equal(second.asks[askId].length, 3, "every before pair of the asked ask");
+  assert.equal(second.asks[askId].length, 4, "every before pair of the asked ask");
 
   const printed = summaryText(second) + JSON.stringify(reportJson(second));
   for (const secret of ["+18685550199", "Test Renter", "dana@1on1.example", "Dana Holder", "Test Group A", "chat-test"]) {
     assert.equal(printed.includes(secret), false, `the dry run never prints ${secret}`);
   }
-  assert.match(summaryText(second), /excluded 1 \(under 0, over 1\), held flex 0, scored lower 1, unchanged 1/);
+  assert.match(summaryText(second), /excluded 1, held flex 0, scored lower 1, unchanged 2/);
 });
 
 /** A scored pair for one ask (a 20,000 sq ft warehouse ask, the id given) against one listing, as applySizeGate reads it. */
@@ -758,26 +842,28 @@ test("a flex hold is unchanged: held with no size penalty, cleared by the confir
   assert.equal(sent.score, pair.score);
 });
 
-test("a known size far too small or far over is still dropped by default, with or without a confirm", () => {
+test("a known size well under 75% is still dropped by default, with or without a confirm; a bigger one is never dropped for size", () => {
   assert.equal(SIZE_OUT_PENALTY, null, "the default keeps the drop");
-  assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "60,000 sq ft" }))]), []);
+  assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "10,000 sq ft" }))]), []);
   assert.deepEqual(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "10,000 sq ft" }))], confirmAll), []);
+  assert.equal(applySizeGate([flexPair("a", WAREHOUSE({ squareFeet: "60,000 sq ft" }))]).length, 1, "bigger is kept");
 });
 
 test("SIZE_OUT_PENALTY numeric path: null drops a known out size; a number keeps the pair, takes that many points off, with its sentence", () => {
-  const over = flexPair("big", WAREHOUSE({ id: "big", squareFeet: "60,000 sq ft" }));
   const small = flexPair("small", WAREHOUSE({ id: "small", squareFeet: "10,000 sq ft" }));
-  assert.deepEqual(applySizeGate([over], { outPenalty: null }), [], "null: dropped, as today");
-  const [kept] = applySizeGate([over], { outPenalty: 10 });
-  assert.equal(kept.listing.id, "big", "kept");
-  assert.equal(kept.score, Math.max(0, over.score - 10), "10 points off");
-  assert.ok(kept.reason.endsWith("60,000 sq ft is far bigger than the 20,000 sq ft or more asked"), kept.reason);
+  const tiny = flexPair("tiny", WAREHOUSE({ id: "tiny", squareFeet: "5,000 sq ft" }));
+  assert.deepEqual(applySizeGate([small], { outPenalty: null }), [], "null: dropped, as today");
+  const [kept] = applySizeGate([tiny], { outPenalty: 10 });
+  assert.equal(kept.listing.id, "tiny", "kept");
+  assert.equal(kept.score, Math.max(0, tiny.score - 10), "10 points off");
+  assert.ok(kept.reason.endsWith("5,000 sq ft is too small for the 20,000 sq ft or more asked"), kept.reason);
   assert.equal(kept.penalty?.points, 10);
   assert.equal(kept.sizeHold, undefined, "not a hold");
   assert.equal(kept.sizeUnknown, undefined, "not an unknown size either: it is a known size out of range");
   const [smallKept] = applySizeGate([small], { outPenalty: 10 });
   assert.ok(smallKept.reason.endsWith("10,000 sq ft is too small for the 20,000 sq ft or more asked"), smallKept.reason);
-  assert.equal(applySizeGate([small, over], { outPenalty: 10 }).length, 2);
+  assert.equal(smallKept.sizeHold, undefined, "50% of the ask is under 75%: out, not a flex hold");
+  assert.equal(applySizeGate([tiny, small], { outPenalty: 10 }).length, 2);
 });
 
 test("a kind-of-space hold is unchanged, and a pair whose use is held gets no size penalty even when its size is unknown", () => {

@@ -52,12 +52,12 @@ const FLAT = (over: Partial<Listing> = {}): Listing => ({
   ...over,
 });
 
-/** The ask asks for 1,000 sq ft. 900 sq ft is 10% under (a flex hold), 1,000 fits, and no floor area listed is unknown: sent, scored lower. */
+/** The ask asks for 1,000 sq ft. 780 sq ft is under the near-miss cutoff (800) but above 75%: a flex hold. 1,000 fits, and no floor area listed is unknown: sent, scored lower. */
 const FLEX = "Flex flat, Westmoorings";
 const VERIFY = "Verify flat, Westmoorings";
 const FITS = "Fits flat, Westmoorings";
 const LISTINGS = [
-  FLAT({ id: "flex", title: FLEX, url: "https://1on1realtors.com/property/flex-flat", squareFeet: "900 sq ft" }),
+  FLAT({ id: "flex", title: FLEX, url: "https://1on1realtors.com/property/flex-flat", squareFeet: "780 sq ft" }),
   FLAT({ id: "verify", title: VERIFY, url: "https://1on1realtors.com/property/verify-flat" }),
   FLAT({ id: "fits", title: FITS, url: "https://1on1realtors.com/property/fits-flat", squareFeet: "1,000 sq ft" }),
 ];
