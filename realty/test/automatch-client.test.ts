@@ -264,11 +264,14 @@ test("widen: a thin 3-bed brief offers one bedroom fewer, and the widened brief 
   assert.deepEqual(idsOf(widened).sort(), ["three", "two"]);
 });
 
-test("budget: listings from 80% to 120% of the budget pass; under or over that band are excluded", async () => {
-  const under = LISTING({ id: "under", price: 7000 });
+test("budget: listings from 70% to 130% of the budget pass; under or over that band are excluded", async () => {
+  const under = LISTING({ id: "under", price: 6000 }); // 33% under TT$9,000: out
+  const edgeUnder = LISTING({ id: "edge-under", price: 6400 }); // 29% under: in
   const within = LISTING({ id: "within", price: 8000 });
-  const r = await call([under, within, G], BRIEF);
-  assert.deepEqual(idsOf(r), ["within"]);
+  const edgeOver = LISTING({ id: "edge-over", price: 11610 }); // 29% over: in
+  const past = LISTING({ id: "past", price: 11790 }); // 31% over: out
+  const r = await call([under, edgeUnder, within, edgeOver, past, G], BRIEF);
+  assert.deepEqual(idsOf(r).sort(), ["edge-over", "edge-under", "within"]);
 });
 
 test("budget_min is a floor: a listing below the band's bottom is excluded", async () => {
@@ -1161,7 +1164,7 @@ test("a thin CRM-only brief gets widen_suggestions: WhatsApp, Online, a 15% high
 test("a widen patch merges onto the brief and widens the result: the 15% budget brings in a listing that was over the band", async () => {
   const listings = [LISTING({ id: "far", title: "Chaguanas flat, dear", area: "Chaguanas", price: 12_000, beds: 2 })];
   const before = await automatchClient({ authorization: AUTH, body: JSON.stringify(CHAGUANAS_BRIEF) }, ENV, { ...opts(listings), knowledge: TAUGHT_CENTRAL });
-  assert.deepEqual(idsOf(before), [], "12,000 is over the 120% band of a 9,000 budget");
+  assert.deepEqual(idsOf(before), [], "12,000 is over the 130% band of a 9,000 budget");
   const widen = (before.body.meta as { widen_suggestions: { id: string; patch: Record<string, unknown> }[] }).widen_suggestions;
   const patch = widen.find((s) => s.id === "widen-budget")!.patch;
   const after = await automatchClient({ authorization: AUTH, body: JSON.stringify({ ...CHAGUANAS_BRIEF, ...patch }) }, ENV, { ...opts(listings), knowledge: TAUGHT_CENTRAL });

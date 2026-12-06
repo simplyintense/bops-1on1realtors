@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MemoryAreaResolver, type AreaResolver } from "../flow/areas.ts";
-import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, isOwnListingAdvert, kindMismatchPenalty, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
+import { AREA_LOOKUPS_AT_ONCE, askOf, automatchPairs, bandOf, FAIR, isOwnListingAdvert, kindMismatchPenalty, LOT_BAND, lotFit, looksLikeAdvert, scorePair, totalScore, widenSuggestions, type AutomatchAsk } from "../flow/automatch.ts";
 import { findInterest } from "../extract.ts";
 import { CRM_NOT_CONNECTED_TEXT, CRM_UNREACHABLE_TEXT, liveCrmSeam, NOT_CONNECTED, type CrmSeam, type SeamAgent } from "../flow/crm-seam.ts";
 import { categoryOfListing, fitsOurListing, matchOurListings, type LiveRequest } from "../flow/live-match.ts";
@@ -62,12 +62,17 @@ const PLACES = [
 ];
 const AREAS = new MemoryAreaResolver(PLACES);
 
-test("price: full at or under the budget, linear to 0 at 20% over, and 0 when a price is missing (stated in the reason)", () => {
+test("price: full at or under the budget, linear to 0 at 30% over, and 0 when a price is missing (stated in the reason)", () => {
   assert.equal(scoreOf({ budget: 9000 }, { price: 9000 }).parts.price, 25, "exact");
   assert.equal(scoreOf({ budget: 9000 }, { price: 8000 }).parts.price, 25, "under budget");
-  assert.ok(Math.abs(scoreOf({ budget: 9000 }, { price: 9900 }).parts.price - 12.5) < 1e-9, "10% over is half");
-  assert.equal(scoreOf({ budget: 9000 }, { price: 10_800 }).parts.price, 0, "20% over is zero");
-  assert.equal(scoreOf({ budget: 9000 }, { price: 12_000 }).parts.price, 0, "past 20% stays zero");
+  assert.equal(scoreOf({ budget: 9000 }, { price: 6390 }).parts.price, 25, "a single budget: 29% under still gets the full 25");
+  assert.ok(Math.abs(scoreOf({ budget: 9000 }, { price: 10_350 }).parts.price - 12.5) < 1e-9, "15% over is half");
+  const twentyPercentOver = scoreOf({ budget: 9000 }, { price: 10_800 }).parts.price;
+  assert.ok(Math.abs(twentyPercentOver - 25 * (1 - 0.2 / 0.3)) < 1e-9, "20% over keeps a third of the points");
+  const twentyNinePercentOver = scoreOf({ budget: 9000 }, { price: 11_610 }).parts.price;
+  assert.ok(twentyNinePercentOver > 0 && twentyNinePercentOver < 1, "29% over is a small positive, not zero");
+  assert.equal(scoreOf({ budget: 9000 }, { price: 11_700 }).parts.price, 0, "30% over is zero");
+  assert.equal(scoreOf({ budget: 9000 }, { price: 12_000 }).parts.price, 0, "past 30% stays zero");
   const noPrice = scoreOf({ budget: 9000 }, { price: 0 });
   assert.equal(noPrice.parts.price, 0);
   assert.match(noPrice.reason, /no price listed/);
@@ -175,8 +180,8 @@ test("the score is an integer from 0 to 100, the parts add up to it, and a perfe
   const perfect = scoreOf({}, {});
   assert.equal(perfect.score, 100);
   assert.equal(perfect.parts.price + perfect.parts.area + perfect.parts.beds + perfect.parts.saleRent + perfect.parts.kind + perfect.parts.recency, 100);
-  // Ten percent over with everything else at its best: 12.5 + 30 + 20 + 5 + 5 + 15 = 87.5, rounded to 88.
-  assert.equal(scoreOf({}, { price: 9900 }).score, 88);
+  // Ten percent over with everything else at its best: 25 * (1 - 0.1 / 0.3) + 30 + 20 + 5 + 5 + 15 = 91.67, rounded to 92.
+  assert.equal(scoreOf({}, { price: 9900 }).score, 92);
   for (const price of [0, 5000, 9000, 9900, 10_800, 30_000])
     for (const beds of [0, 1, 2, 3, 6])
       for (const areaRelation of ["same", "nearby", null] as const)
@@ -207,7 +212,7 @@ test("pairs are eligible only by live matching's rules: a rent ask never pairs w
   const listings = [
     LISTING({ id: "same", title: "Same flat", price: 8500 }),
     LISTING({ id: "near", title: "Glencoe flat", area: "Glencoe", price: 9000 }),
-    LISTING({ id: "rent-dear", title: "Too dear flat", price: 11_000 }),
+    LISTING({ id: "rent-dear", title: "Too dear flat", price: 12_000 }),
     LISTING({ id: "sold", title: "Sold flat", status: "sold" }),
     LISTING({ id: "for-sale", title: "House for sale", listingType: "sale", price: 1_750_000, beds: 3 }),
   ];
@@ -662,17 +667,18 @@ test("a range: anywhere from the floor to the ceiling, the ends included, is ful
   assert.match(priceScore({}, 3_500_000).reason, /TT\$3\.5m fits TT\$3m–6\.5m budget/);
 });
 
-test("a range: under the floor or over the ceiling is linear to 0 at 20% past the edge, and the reason says how far", () => {
-  const under = priceScore({}, 2_700_000);
-  assert.ok(Math.abs(under.parts.price - 12.5) < 1e-9, "10% under the floor is half");
-  assert.match(under.reason, /10% under the TT\$3m–6\.5m budget/);
-  assert.equal(priceScore({}, 2_400_000).parts.price, 0, "20% under the floor is zero");
-  assert.equal(priceScore({}, 2_000_000).parts.price, 0, "past 20% under stays zero");
+test("a range: under the floor or over the ceiling is linear to 0 at 30% past the edge, and the reason says how far", () => {
+  const under = priceScore({}, 2_550_000);
+  assert.ok(Math.abs(under.parts.price - 12.5) < 1e-9, "15% under the floor is half");
+  assert.match(under.reason, /15% under the TT\$3m–6\.5m budget/);
+  assert.ok(priceScore({}, 2_130_000).parts.price > 0, "29% under the floor keeps a small positive");
+  assert.equal(priceScore({}, 2_100_000).parts.price, 0, "30% under the floor is zero");
+  assert.equal(priceScore({}, 2_000_000).parts.price, 0, "past 30% under stays zero");
 
   const over = priceScore({}, 7_000_000);
-  assert.ok(Math.abs(over.parts.price - 25 * (1 - (0.5 / 6.5) / 0.2)) < 1e-9, "about 8% over the ceiling keeps part of the points");
+  assert.ok(Math.abs(over.parts.price - 25 * (1 - (0.5 / 6.5) / 0.3)) < 1e-9, "about 8% over the ceiling keeps part of the points");
   assert.match(over.reason, /8% over the TT\$3m–6\.5m budget/);
-  assert.equal(priceScore({}, 7_800_000).parts.price, 0, "20% over the ceiling is zero");
+  assert.equal(priceScore({}, 8_450_000).parts.price, 0, "30% over the ceiling is zero");
   assert.equal(priceScore({}, 8_500_000).parts.price, 0);
 });
 
@@ -897,4 +903,33 @@ test("features: office space counts for a residential ask only; the pet, parking
   assert.equal(scorePair(commercial, LISTING({ features: ["gym"] }), { areaRelation: "same", now: NOW }).parts.features, undefined);
   const pets = FEAT_ASK("pets allowed, parking and kitchen appliances");
   assert.equal(scorePair(pets, LISTING({ features: ["pet_friendly", "parking_spaces", "kitchen_apps"] }), { areaRelation: "same", now: NOW }).parts.features, 6);
+});
+
+test("price points on the 30% band: 29% over keeps a small positive part and says '% over the budget'; 30% over is 0; 15% over is half", () => {
+  const over29 = scoreOf({ budget: 9000 }, { price: 11_610 });
+  assert.ok(over29.parts.price > 0 && over29.parts.price < 1, "29% over is a small positive");
+  assert.match(over29.reason, /29% over the TT\$\S+ budget/);
+  assert.ok(Math.abs(scoreOf({ budget: 9000 }, { price: 10_350 }).parts.price - 12.5) < 1e-9, "15% over is half");
+  const over30 = scoreOf({ budget: 9000 }, { price: 11_700 });
+  assert.equal(over30.parts.price, 0, "30% over is 0");
+  assert.match(over30.reason, /30% over the TT\$\S+ budget/, "the pair still says how far over");
+  assert.equal(scoreOf({ budget: 9000 }, { price: 6_390 }).parts.price, 25, "a single budget: 29% under still gets the full 25");
+});
+
+test("the lot score is unchanged by the price band: LOT_BAND is 0.2, 25% short of the lot is 0, 10% short is half", () => {
+  assert.equal(LOT_BAND, 0.2);
+  const lotAsk = { min: 10_000, max: null };
+  assert.equal(lotFit(lotAsk, 7_500)?.points, 0, "25% short is 0");
+  assert.ok(Math.abs((lotFit(lotAsk, 9_000)?.points ?? -1) - 12.5) < 1e-9, "10% short is half of the lot's 25");
+});
+
+test("automatchPairs on the price band: a rent 29% over is a pair; 31% over is not", async () => {
+  const ask = ASK({ id: "band-ask" }); // Westmoorings rent, 2 beds, budget TT$9,000
+  const listings = [
+    LISTING({ id: "in-band", title: "Flat in band, Westmoorings", price: 11_610 }),
+    LISTING({ id: "past-band", title: "Flat past band, Westmoorings", price: 11_790 }),
+  ];
+  const pairs = await automatchPairs([ask], listings, AREAS, NOW);
+  assert.deepEqual(pairs.map((p) => p.listing.id), ["in-band"]);
+  assert.ok(pairs[0].parts.price > 0 && pairs[0].parts.price < 1, "the 29%-over pair keeps a small price part");
 });

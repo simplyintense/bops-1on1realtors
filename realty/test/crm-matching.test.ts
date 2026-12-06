@@ -97,13 +97,13 @@ test("fail closed: a CRM that refuses sign-in is 'not connected' with no agents,
   assert.deepEqual(await broken.agents(), []);
 });
 
-test("our listings match by the co-broke rules: rent vs sale, same or nearby area, price within 20%, beds (no fewer than asked, at most one more), kind of place", async () => {
+test("our listings match by the co-broke rules: rent vs sale, same or nearby area, price within 30%, beds (no fewer than asked, at most one more), kind of place", async () => {
   const listings = [
     listing({ id: "same", price: 8500 }),
     listing({ id: "near", area: "Glencoe", price: 10_500, beds: 3 }),
     listing({ id: "region-only", area: "Maraval" }),
     listing({ id: "other-island", area: "Chaguanas" }),
-    listing({ id: "too-dear", price: 11_000 }),
+    listing({ id: "too-dear", price: 12_000 }),
     listing({ id: "usd", currency: "USD", price: 2000 }),
     listing({ id: "sale", listingType: "sale" }),
     listing({ id: "beds", beds: 4 }),
@@ -126,12 +126,12 @@ test("our listings match by the co-broke rules: rent vs sale, same or nearby are
   assert.deepEqual(await matchOurListings({ ...RENT, area: null }, listings, AREAS), []);
   // With no area directory, only the same name matches.
   assert.equal((await matchOurListings(RENT, listings, new ExactAreaFallback())).length, 2);
-  // A single figure is both ends of the band; a range widens it by 20% each side; a least alone is an unknown budget (no price check).
+  // A single figure is both ends of the band; a range widens it by 30% each side; a least alone is an unknown budget (no price check).
   const band = async (r: Partial<LiveRequest>) => (await matchOurListings({ ...RENT, ...r }, listings, AREAS)).map((m) => m.price);
-  assert.deepEqual(await band({ priceMax: null, priceMin: 9000 }), ["TT$8,500", "TT$7,500", "TT$11,000", "US$2,000 ≈ TT$13,560", "TT$1,800"]);
+  assert.deepEqual(await band({ priceMax: null, priceMin: 9000 }), ["TT$8,500", "TT$7,500", "TT$12,000", "US$2,000 ≈ TT$13,560", "TT$1,800"]);
   assert.deepEqual(await band({ priceMin: 2000, priceMax: 9000 }), ["TT$8,500", "TT$7,500", "TT$1,800", "TT$10,500"]);
   // No budget: price can't be checked, so the five closest by area, cheapest first in TT$. US$2,000 is TT$13,560 at the fixed rate.
-  assert.deepEqual(await band({ priceMin: null, priceMax: null }), ["TT$1,800", "TT$7,500", "TT$8,500", "TT$11,000", "US$2,000 ≈ TT$13,560"]);
+  assert.deepEqual(await band({ priceMin: null, priceMax: null }), ["TT$1,800", "TT$7,500", "TT$8,500", "TT$12,000", "US$2,000 ≈ TT$13,560"]);
 });
 
 function world(ours: { listings: () => Promise<Listing[]> } | null) {
