@@ -408,6 +408,53 @@ function hasPriceCue(body: string): boolean {
   return !!findBudget(body) || /(?:\$|TT\$|US\$)\s*[\d,]+|\b(?:asking|price)\s*:\s*\$?\s*[\d,]+/i.test(body);
 }
 
+/** A word: no letter or digit on either side, so "iso" is the word and not part of "isolated". Unicode-aware. */
+const word = (pattern: string) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${pattern})(?![\\p{L}\\p{N}])`, "iu");
+const NEED_AT_START = /^[^\p{L}\p{N}]*(?:needs?|needed)(?![\p{L}\p{N}])/iu;
+const NEED_BEFORE = new RegExp(`(?<![\\p{L}\\p{N}])(?:needs?|needed)\\s+(?:an?|to|one|two|three|\\d+|urgent(?:ly)?)(?![\\p{L}\\p{N}])`, "iu");
+const ASKING = "(?:looking|seeking|searching|in\\s+need|in\\s+search)";
+/**
+ * Words that make a post a request: a search, a wanted tag, a budget, a request to be sent something, a
+ * first-person or client ask ("I am looking", "client is seeking"), an urgent need, "in search of", or a
+ * line that opens with looking/seeking/searching. A bare mid-sentence "seeking" or "looking for" is not one.
+ */
+const REQUEST_GUARD: readonly RegExp[] = [
+  ASK,
+  ANY_UNITS,
+  word("search(?:ing)?|wanted|requirements?|wtb|iso|budget|kindly\\s+send|please\\s+send|pls\\s+send|pm\\s+me|dm\\s+me|send\\s+me|share\\s+(?:any|available)|if\\s+you\\s+(?:have|know)|anyone\\s+(?:have|has|got|know|with|who)|do\\s+you\\s+have|have\\s+you\\s+got"),
+  word(`(?:i\\s*am|i['’]m|we\\s+are|we['’]re|am|is|are)\\s+(?:urgently\\s+)?${ASKING}`),
+  word(`(?:client|buyer|tenant|customer|family|couple|company|diplomat)s?\\s+(?:is|are)\\s+(?:urgently\\s+)?(?:looking|seeking|searching|needs?|wants?|requires?)`),
+  word("(?:urgently|desperately)\\s+(?:looking|seeking|needs?)"),
+  NEED_AT_START,
+  NEED_BEFORE,
+  word("in\\s+search\\s+(?:of|for)"),
+  /(?:^|\n)[^\p{L}\p{N}\n]*(?:(?:urgent(?:ly)?|asap|please|pls)\s+)*(?:looking|seeking|searching)(?![\p{L}\p{N}])/iu,
+];
+
+/** Offer phrases that name a sale or rent with no price needed: "just listed", "my client has a". */
+const OFFER_PHRASE = word("just\\s+listed|newly\\s+listed|new\\s+listings?|now\\s+available|available\\s+for\\s+(?:rent|sale|lease)|my\\s+client\\s+has\\s+(?:an?|the|\\d+)|listing:");
+const FOR_RENT_OR_SALE = /\bfor\s+(?:rent|sale|lease)\b/i;
+/** A headline: up to 3 words, then rental(s), then a | – — : separator ("EXECUTIVE RENTAL |"). */
+const RENTAL_HEADLINE = /^[^\p{L}\d]*(?:[\p{L}\d'’&.,/-]+\s+){0,3}rentals?\s*[|–—:]/iu;
+/** A feature line: opens with a bullet, a check mark or an emoji, and has letters in it. */
+const FEATURE_LINE = /^(?:[•▪▫✔✅✓*-]|\p{Extended_Pictographic})/u;
+
+/**
+ * True when the text offers a property (for sale or rent), not a request for one. A request's words win: when
+ * REQUEST_GUARD matches anywhere, the answer is false. Otherwise it is true for any of: "for rent/sale/lease" with a
+ * price; a rental headline in the first two lines with a price; an offer phrase ("just listed", "my client has a");
+ * or a price with at least three feature lines (bullets, check marks or emoji).
+ */
+export function offerSignals(body: string): boolean {
+  if (REQUEST_GUARD.some((re) => re.test(body))) return false;
+  const price = hasPriceCue(body);
+  if (price && FOR_RENT_OR_SALE.test(body)) return true;
+  const lines = body.split(/\n/).map((l) => l.trim()).filter(Boolean);
+  if (price && lines.slice(0, 2).some((l) => RENTAL_HEADLINE.test(l))) return true;
+  if (OFFER_PHRASE.test(body)) return true;
+  return price && lines.filter((l) => FEATURE_LINE.test(l) && /\p{L}/u.test(l)).length >= 3;
+}
+
 /** True when the text is a property ad (listing signals or a priced headline), not a buyer/rental request. */
 export function listingSignals(body: string): boolean {
   if (LISTING_PHRASES.test(body)) return true;
@@ -556,7 +603,9 @@ export function interpret(body: string, terms: readonly KnownTerm[] = []): Inter
   const ask = ASK.test(body);
   const demand = DEMAND.test(body) || ANY_UNITS.test(body) || ask;
   const supply = listed || SUPPLY.test(body);
-  const side = listed ? "supply" : demand && (!supply || STRONG_DEMAND.test(body) || ANY_UNITS.test(body) || ask) ? "demand" : supply ? "supply" : null;
+  const read = listed ? "supply" : demand && (!supply || STRONG_DEMAND.test(body) || ANY_UNITS.test(body) || ask) ? "demand" : supply ? "supply" : null;
+  // An offer that only reads as a request because its copy says "seeking" or "looking for" is supply. It only moves a post OUT of demand: a post that read as neither stays as it was.
+  const side = read === "demand" && offerSignals(body) ? "supply" : read;
   let kind: Kind = "other";
   if (side === "demand" && (hasListingFacts(facts) || facts.intent)) kind = "buyer_request";
   if (side === "supply" && hasListingFacts(facts)) kind = "cobroke_listing";
@@ -568,7 +617,7 @@ export function interpret(body: string, terms: readonly KnownTerm[] = []): Inter
  * older misfiled asks). The same words interpret() reads as demand; a post that reads as a listing is never an ask.
  */
 export function readsAsBuyerAsk(text: string): boolean {
-  if (listingSignals(text)) return false;
+  if (listingSignals(text) || offerSignals(text)) return false;
   return ASK.test(text) || DEMAND.test(text) || ANY_UNITS.test(text);
 }
 
