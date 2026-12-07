@@ -160,6 +160,11 @@ export type AutoMatchAlert = {
   score: number;
   /** Per-alert Reply-To (reply subdomain token) when email replies are on; otherwise omitted. */
   replyTo?: string;
+  /**
+   * True when the footer invites an outcome reply (ALERT_REPLY_FOOTER). Such an alert must go out with its tokenized Reply-To, never
+   * the office address: deliverAlerts skips it (fail closed) when no token can be built. Absent otherwise.
+   */
+  invitesReply?: true;
   /** True for the softer "potential match, budget not given" email. Absent for an ordinary strong alert. */
   soft?: true;
 };
@@ -622,6 +627,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     listingTitle,
     score: r.score,
     ...(o.replyTo ? { replyTo: o.replyTo } : {}),
+    ...(o.replyEnabled ? { invitesReply: true as const } : {}),
     ...(o.soft ? { soft: true as const } : {}),
   };
 }
