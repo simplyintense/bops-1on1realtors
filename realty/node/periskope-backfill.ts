@@ -3,6 +3,7 @@ import { parseMessage, type ParsedMessage } from "../flow/periskope.ts";
 import { ingestEvent, type IntakeOptions, type Reply } from "./periskope-intake.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
 import { periskopeRoot } from "./periskope-root.ts";
+import { yieldToEventLoop } from "./event-loop.ts";
 
 /**
  * One-time, listen-only backfill of an allowlisted Periskope group: GET messages for that chat_id,
@@ -212,6 +213,8 @@ export async function backfillGroup(args: {
     if (typeof reply.body.result === "string" && reply.body.result.startsWith("ignored: message fields")) counts.parseFailures += 1;
     else if (typeof reply.body.result === "string" && reply.body.result.startsWith("dropped:")) counts.dropped += 1;
     else if (typeof reply.body.result === "string" && reply.body.result.startsWith("ignored:")) counts.ignored += 1;
+    // Each message is a burst of local file work; let a pending request (the health check, a webhook) run between messages.
+    await yieldToEventLoop();
   }
 
   const after = store.posts().filter((p) => p.chatId === chatId);

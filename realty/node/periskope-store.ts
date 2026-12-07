@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chownToStoreOwner } from "./store-owner.ts";
 export { repairStoreOwnership } from "./store-owner.ts";
@@ -93,6 +93,31 @@ export type Collection = keyof typeof FILES;
 
 const saleOrRent = (t: PostRecord["listingType"]): t is "sale" | "rent" => t === "sale" || t === "rent";
 
+/**
+ * Parsed rows of the big collections the poll reads over and over (one ingested message reads posts, seen, supply and demand
+ * several times, and posts.jsonl alone is over 10 MB). A cached copy is used only while the file is byte-for-byte the one it was
+ * parsed from: the key is its inode, size and modification and change times, so an append (size), a rewrite (rename: new inode and
+ * times) or another process's write is seen on the very next read, and a file written in the last RACY_MS is not cached at all.
+ * Our own writes also drop the entry. Rows are shared between
+ * callers, so a caller must replace a row rather than edit it in place (every caller does; rows() hands out a fresh array).
+ */
+const CACHED: ReadonlySet<Collection> = new Set<Collection>(["posts", "seen", "supply", "demand"]);
+const CACHE_MAX_FILES = 24;
+const rowCache = new Map<string, { key: string; rows: unknown[] }>();
+
+/**
+ * A file modified this recently is never cached. The clock that stamps a file moves in steps of several milliseconds, so two writes
+ * in one step (a same-size edit by another process, straight after a read) would leave the key unchanged. This is the rule git uses
+ * for its "racy" index entries: trust the key only once the file is older than the clock's step.
+ */
+const RACY_MS = 100;
+
+/** The file's identity as of now, and whether it is settled enough to cache against. Null when there is no file. */
+function statKey(file: string): { key: string; settled: boolean } | null {
+  const s = statSync(file, { throwIfNoEntry: false });
+  return s ? { key: `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`, settled: Date.now() - s.mtimeMs > RACY_MS } : null;
+}
+
 /** The records the intake keeps under one root (default .data/realty/periskope). */
 export class PeriskopeStore {
   readonly root: string;
@@ -107,8 +132,17 @@ export class PeriskopeStore {
 
   private rows<T>(c: Collection): T[] {
     const file = this.file(c);
-    if (!existsSync(file)) return [];
-    return readFileSync(file, "utf8")
+    const cached = CACHED.has(c);
+    const at = statKey(file);
+    if (at === null) {
+      if (cached) rowCache.delete(file);
+      return [];
+    }
+    if (cached) {
+      const hit = rowCache.get(file);
+      if (hit && at.settled && hit.key === at.key) return hit.rows.slice() as T[];
+    }
+    const rows = readFileSync(file, "utf8")
       .split("\n")
       .filter(Boolean)
       .flatMap((line) => {
@@ -119,6 +153,15 @@ export class PeriskopeStore {
           return [];
         }
       });
+    if (cached) {
+      rowCache.delete(file);
+      if (!at.settled) return rows;
+      // Keyed by the stat taken before the read: a write that lands in between changes the stat, so the next read parses again.
+      rowCache.set(file, { key: at.key, rows });
+      if (rowCache.size > CACHE_MAX_FILES) rowCache.delete(rowCache.keys().next().value as string);
+      return rows.slice();
+    }
+    return rows;
   }
 
   private replace<T>(c: Collection, rows: T[]): void {
@@ -127,11 +170,13 @@ export class PeriskopeStore {
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, rows.map((r) => `${JSON.stringify(r)}\n`).join(""), { mode: 0o600 });
     renameSync(tmp, file);
+    rowCache.delete(file);
     chownToStoreOwner(file, this.root);
   }
 
   private add<T>(c: Collection, row: T): void {
     appendJsonl(this.file(c), JSON.stringify(row));
+    rowCache.delete(this.file(c));
   }
 
   /** Removes the rows that match and returns them. Rewrites the file only if something matched. */
@@ -254,7 +299,11 @@ export class PeriskopeStore {
     const i = all.findIndex((r) => r.messageId === row.messageId);
     if (i < 0) this.add(c, row);
     else {
-      all[i] = { ...all[i], ...row, messageId: row.messageId };
+      const next = { ...all[i], ...row, messageId: row.messageId };
+      // A message the poll sees again changes nothing here. Rewriting the whole file for it (7 MB, once per message) changed the file's
+      // time and so made the search index rebuild on every poll, so an unchanged row is left alone.
+      if (JSON.stringify(next) === JSON.stringify(all[i])) return;
+      all[i] = next;
       this.replace(c, all);
     }
   }
