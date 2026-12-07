@@ -226,6 +226,20 @@ test("pairs are eligible only by live matching's rules: a rent ask never pairs w
   assert.ok(pairs.every((p) => Number.isInteger(p.score) && p.score >= 0 && p.score <= 100));
 });
 
+test("a plaza or mall space typed sale is never paired with a sale ask, though the category and price would fit; it still pairs with a rent ask", async () => {
+  const saleAsk = ASK({ id: "commercial-sale", listingType: "sale", type: "commercial", budget: 2_000_000, beds: 2 });
+  const rentAsk = ASK({ id: "commercial-rent", listingType: "rent", type: "commercial", budget: 20_000, beds: 2 });
+  const listings = [
+    LISTING({ id: "plaza-sale", title: "Atlantic Plaza - Point Lisas", listingType: "sale", propertyKind: "commercial", price: 1_900_000, beds: 2 }),
+    LISTING({ id: "plaza-rent", title: "Atlantic Plaza - Point Lisas", listingType: "rent", propertyKind: "commercial", price: 18_000, beds: 2 }),
+    LISTING({ id: "dc-sale", title: "Eccles, Guyana - Distribution Center for Sale", listingType: "sale", propertyKind: "commercial", price: 1_900_000, beds: 2 }),
+    LISTING({ id: "mall-building", title: "Atlantic Plaza Building For Sale", listingType: "sale", propertyKind: "commercial", price: 1_900_000, beds: 2 }),
+  ];
+  const pairs = await automatchPairs([saleAsk, rentAsk], listings, AREAS, NOW);
+  assert.deepEqual(pairs.filter((p) => p.ask.id === "commercial-sale").map((p) => p.listing.id).sort(), ["dc-sale", "mall-building"], "the plaza typed sale is out of the sale ask; the others are not plazas or malls");
+  assert.deepEqual(pairs.filter((p) => p.ask.id === "commercial-rent").map((p) => p.listing.id), ["plaza-rent"], "the same place, typed rent, still pairs with the rent ask");
+});
+
 test("the pairs are exactly the listings matchOurListings gives the same ask (the rules are reused, not copied)", async () => {
   const listings = [
     LISTING({ id: "a", title: "Flat A", price: 8500 }),

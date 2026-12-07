@@ -107,3 +107,12 @@ test("veryStrongOurListings keeps its own 20% band (not the desk's 30%): 15% ove
   ]);
   assert.deepEqual(got.map((m) => m.title), ["Westmoorings flat in band"]);
 });
+
+test("a plaza or mall space is never a very strong match for a sale ask, even typed sale; a rent ask in the same place still gets it", () => {
+  const sale: LiveRequest = { intent: "buy", area: "Westmoorings", beds: 3, propertyType: "commercial", priceMin: null, priceMax: 2_000_000, currency: "TTD", monthly: false };
+  const rent: LiveRequest = { intent: "rent", area: "Westmoorings", beds: 3, propertyType: "commercial", priceMin: null, priceMax: 20_000, currency: "TTD", monthly: true };
+  const plazaSale = listing({ id: "ps", title: "Atlantic Plaza - Point Lisas", listingType: "sale", area: "Westmoorings", propertyKind: "commercial", price: 2_000_000, beds: 3 });
+  assert.deepEqual(veryStrongOurListings(sale, [plazaSale]), []);
+  const plazaRent = listing({ id: "pr", title: "Atlantic Plaza - Point Lisas", listingType: "rent", area: "Westmoorings", propertyKind: "commercial", price: 20_000, beds: 3 });
+  assert.deepEqual(veryStrongOurListings(rent, [plazaRent]).map((m) => m.title), ["Atlantic Plaza - Point Lisas"]);
+});

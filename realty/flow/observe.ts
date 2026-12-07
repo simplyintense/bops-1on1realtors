@@ -2,6 +2,7 @@ import { AREAS, developmentOf, findAreas, findDevelopments, isCentralAreaGroup, 
 import { knowledgeOf, type AreaKnowledgeIndex } from "./area-knowledge.ts";
 import { parseRegion } from "./areas.ts";
 import type { LiveRequest } from "./live-match.ts";
+import { isRentOnlySpace } from "./rent-only-space.ts";
 import { moneyLabel } from "./market-search.ts";
 import type { MatchItem } from "./recommendations.ts";
 import type { PostCategory } from "./periskope.ts";
@@ -93,6 +94,7 @@ const VERY_STRONG_PRICE_BAND = 0.2;
 /**
  * A very strong CRM match: same development or area, sale vs rent, same currency, price inside the
  * 20% band (VERY_STRONG_PRICE_BAND), and exact beds. Neighbours (including Glencoe next to West Hills) are not enough.
+ * A plaza or mall space (isRentOnlySpace) is never a very strong match for a sale ask.
  */
 export function veryStrongOurListings(r: LiveRequest, listings: readonly Listing[]): MatchItem[] {
   if (!r.intent || !r.area || r.beds == null) return [];
@@ -108,6 +110,7 @@ export function veryStrongOurListings(r: LiveRequest, listings: readonly Listing
     (l) =>
       l.status === "active" &&
       l.listingType === type &&
+      !(type === "sale" && isRentOnlySpace(l)) &&
       l.price > 0 &&
       l.currency === currency &&
       l.price >= lo &&
