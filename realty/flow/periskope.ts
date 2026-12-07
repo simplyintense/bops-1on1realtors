@@ -5,6 +5,7 @@ import { runtimeEnv, type Env } from "./env.ts";
 import { applyKnownTerms, type KnownTerm } from "./knowledge.ts";
 import type { RecordListingType } from "./knowledge.ts";
 import { propertyKindFromCrm } from "./taxonomy.ts";
+import { childMessageId, splitRequestParts } from "./split-requests.ts";
 
 /**
  * Periskope WhatsApp group intake: decisions only, no I/O. Periskope posts each group message to us as
@@ -136,7 +137,14 @@ export type Decision =
   | { action: "drop"; reason: DropReason }
   | { action: "other"; messageId: string; phone: string; post: PostRecord }
   | { action: "buyer_request"; messageId: string; chatId: string; phone: string; facts: Facts; inquiry: Inquiry; item: MarketSourceItem | null; post: PostRecord }
-  | { action: "cobroke_listing"; messageId: string; phone: string; item: MarketSourceItem | null; post: PostRecord };
+  | { action: "cobroke_listing"; messageId: string; phone: string; item: MarketSourceItem | null; post: PostRecord }
+  /**
+   * One post that holds several clients' requests (split-requests.ts): each part is its own buyer request with its own id (childMessageId).
+   * `seen` is per part (already stored); `parentSeen` is the parent message's own seen mark. The parent itself is never stored as a post.
+   */
+  | { action: "split_requests"; messageId: string; phone: string; sentAt: string; parentSeen: boolean; parts: SplitPart[] };
+
+export type SplitPart = { messageId: string; seen: boolean; decision: Extract<Decision, { action: "buyer_request" }> };
 
 /** A stored post: structured facts only, never the message body. */
 export type PostRecord = {
@@ -178,6 +186,8 @@ export type PostRecord = {
   mediaFiles?: string[];
   /** The dHash of each stored photo, in the same order as mediaFiles. */
   mediaHashes?: string[];
+  /** Set only on a child of a split multi-request post: which part of how many this request is (split-requests.ts). */
+  splitOf?: { index: number; count: number };
 };
 
 type Obj = Record<string, unknown>;
@@ -728,9 +738,10 @@ export function toMarketGroupItem(consent: GroupConsent): MarketGroupItem {
 /**
  * What to do with one webhook payload. Checks run in this order, and the body is read only after the
  * sender's opt-out check: envelope → event type → message fields → from_me → allowlist → sender number
- * → opt-out → consent (and the optional PERISKOPE_ALLOWED_CHATS) → has text (including a media caption) → already seen → classify.
+ * → opt-out → consent (and the optional PERISKOPE_ALLOWED_CHATS) → has text (including a media caption) → split (several requests,
+ * a new parent only) → already seen → classify.
  */
-export function decide(input: {
+export type DecideInput = {
   payload: unknown;
   at: Date;
   env?: Env;
@@ -741,7 +752,11 @@ export function decide(input: {
   terms?: readonly KnownTerm[];
   /** The chat ids the poller watches (pinned plus roster, minus deny): accepted like the env allowlist. */
   watched?: readonly string[];
-}): Decision {
+  /** True when this message id is already stored as a post. A stored parent is never split. Unset: nothing counts as stored. */
+  stored?: (messageId: string) => boolean;
+};
+
+export function decide(input: DecideInput): Decision {
   const env = input.env ?? runtimeEnv();
   const e = envelopeOf(input.payload);
   if (!e) return { action: "ignore", reason: "not an event" };
@@ -757,10 +772,16 @@ export function decide(input: {
   const consent = input.consentOf(m.chatId);
   if (!consent || !consentAllows(consent, m.chatId, env)) return { action: "ignore", reason: "group not accepted (no notice and admin OK)" };
   if (!m.hasText) return { action: "ignore", reason: "not a text message" };
-  if (input.seen(m.messageId)) return { action: "ignore", reason: "already seen" };
-
-  const i = interpret(m.body, input.terms);
   const sentAt = m.sentAt ?? input.at.toISOString();
+  const parentSeen = input.seen(m.messageId);
+  const split = splitDecisionOf(m, phone, sentAt, parentSeen, input);
+  if (split) return split;
+  if (parentSeen) return { action: "ignore", reason: "already seen" };
+  return decisionFor(m, phone, sentAt, interpret(m.body, input.terms));
+}
+
+/** The Decision for one read message: other, buyer_request or cobroke_listing, with its stored post and market item. */
+function decisionFor(m: ParsedMessage, phone: string, sentAt: string, i: Interpretation): Decision {
   const itemArgs = { messageId: m.messageId, phone, chatId: m.chatId, seenAt: sentAt, interpretation: i };
   const post = postRecordOf({ message: m, phone, interpretation: i, sentAt });
   if (i.kind === "other") return { action: "other", messageId: m.messageId, phone, post };
@@ -768,6 +789,32 @@ export function decide(input: {
     return { action: "buyer_request", messageId: m.messageId, chatId: m.chatId, phone, facts: i.facts, inquiry: toInquiry(m.messageId, phone, i), item: toMarketSourceItem({ kind: "request", ...itemArgs }), post };
   }
   return { action: "cobroke_listing", messageId: m.messageId, phone, item: toMarketSourceItem({ kind: "listing", ...itemArgs }), post };
+}
+
+/**
+ * The split of a post that holds several requests, or null when it is not split. A stored parent is never split, so an old post stays as
+ * it was (this is also the cheap fast path for a parent already seen and stored). Otherwise it splits when the text splits
+ * (splitRequestParts) and either the parent is new, or it was seen and its first part is seen too (a re-delivery of a split parent, which
+ * is handled again without changing anything). Every part must classify as a buyer request on its own; if one does not, the whole post
+ * falls back to the ordinary path.
+ */
+function splitDecisionOf(m: ParsedMessage, phone: string, sentAt: string, parentSeen: boolean, input: DecideInput): Decision | null {
+  if (input.stored?.(m.messageId)) return null;
+  const parts = splitRequestParts(m.body, (t) => interpret(t, input.terms), listingSignals);
+  if (!parts) return null;
+  if (parentSeen && !input.seen(childMessageId(m.messageId, 1))) return null;
+  const firm = firmOf(m.body);
+  const built: SplitPart[] = [];
+  for (const part of parts) {
+    const messageId = childMessageId(m.messageId, part.index);
+    const child: ParsedMessage = { ...m, messageId, body: part.text };
+    const reading = interpret(part.text, input.terms);
+    const d = decisionFor(child, phone, sentAt, { ...reading, firm: reading.firm ?? firm });
+    if (d.action !== "buyer_request") return null;
+    const decision: SplitPart["decision"] = { ...d, post: { ...d.post, splitOf: { index: part.index, count: parts.length } } };
+    built.push({ messageId, seen: input.seen(messageId), decision });
+  }
+  return { action: "split_requests", messageId: m.messageId, phone, sentAt, parentSeen, parts: built };
 }
 
 /** Structured post fields from a parsed message, plus the original text for owners. Listing media URLs are kept; others are dropped. Never log originalText. */
@@ -830,7 +877,9 @@ export function reparsePost(p: PostRecord, terms: readonly KnownTerm[] = []): Po
     interpretation,
     sentAt: p.sentAt,
   });
-  return keepStoredSizes(p, { ...next, mediaFiles: p.mediaFiles, mediaUrls: p.mediaUrls ?? next.mediaUrls, groupName: p.groupName ?? next.groupName });
+  // A child of a split post keeps its part number and its firm (the parent's firm, when the part text names none) when it is reparsed (search-store rebuild, reclassify).
+  const split = p.splitOf ? { splitOf: p.splitOf, firm: next.firm ?? p.firm } : {};
+  return keepStoredSizes(p, { ...next, mediaFiles: p.mediaFiles, mediaUrls: p.mediaUrls ?? next.mediaUrls, groupName: p.groupName ?? next.groupName, ...split });
 }
 
 /**

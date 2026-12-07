@@ -346,6 +346,7 @@ async function ingest(text: string, c: Ctx, webhook = false): Promise<Reply> {
     optedOut: c.store.optOuts(),
     consentOf: (chatId) => c.store.consent(chatId),
     seen: (id) => c.store.isSeen(id),
+    stored: (id) => c.store.post(id) !== null,
     terms: taughtTermsFrom(c.root),
     // The same groups the poller watches (pinned plus roster, minus deny), so the webhook accepts what the poll reads.
     watched: pollGroups(c.root, c.env).map((g) => g.chatId),
@@ -367,6 +368,7 @@ function noteWebhook(c: Ctx, payload: unknown, d: Decision): void {
   const eventType = e && SAFE_EVENT.test(e.eventType) ? e.eventType : "unknown";
   let outcome: WebhookOutcome;
   if (d.action === "buyer_request" || d.action === "cobroke_listing" || d.action === "other") outcome = "added";
+  else if (d.action === "split_requests") outcome = d.parts.every((p) => p.seen) ? "duplicate" : "added";
   else if (d.action === "ignore" && d.reason === "already seen") outcome = "duplicate";
   else {
     // The reason is decide()'s "<event> isn't handled", rebuilt from the sanitised token so no raw payload text reaches the log.
@@ -444,6 +446,21 @@ async function act(d: Decision, c: Ctx): Promise<Reply> {
       c.store.markSeen({ id: d.messageId, senderPhone: d.phone, kind: "cobroke_listing", at: d.post.sentAt });
       if (d.item) await queueMarket(c, d.item);
       return reply(200, { result: d.item ? "listing recorded for market-ingest" : "listing noted (not enough fields for market-ingest)" });
+    case "split_requests": {
+      // One post, several requests: each part is handled as its own buyer request, in order. A part already stored only has its text and
+      // photos filled in (no matching, no alerts). The parent is marked seen and never stored, so it is never matched.
+      let added = 0;
+      for (const part of d.parts) {
+        if (part.seen) await keepPost(c, part.decision.post);
+        else {
+          await act(part.decision, c);
+          added += 1;
+        }
+      }
+      if (!d.parentSeen) c.store.markSeen({ id: d.messageId, senderPhone: d.phone, kind: "other", at: d.sentAt });
+      const requests = d.parts.length;
+      return reply(200, { result: `split into ${requests} requests`, requests, added });
+    }
     case "buyer_request": {
       // Store the post first. A later write failure must not leave a lead or live row (Periskope retries a 500,
       // and a partial write was creating duplicates). Seen is marked before matching so a slow or failed match
