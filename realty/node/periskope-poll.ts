@@ -14,13 +14,14 @@ import {
 import { pollGroups } from "./periskope-groups.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
 import { periskopeRoot } from "./periskope-root.ts";
+import { singleFlight, yieldToEventLoop } from "./event-loop.ts";
 import { exclusive, flushWebhookInbox } from "./periskope-intake.ts";
 import { checkSubscription, checkWebhookHealth, SUBSCRIPTION_CHECK_MS } from "./webhook-health.ts";
 import { GAP_EVERY_MS, runGapReport } from "./webhook-gap.ts";
 import { sweepMedia } from "./listing-media.ts";
 import { fullSyncDue, runFullAutoMatchSync } from "./automatch-alert.ts";
 import { startDailySummaryScheduler, tickDailySummarySafely } from "./daily-summary.ts";
-import { syncFromJsonl, type SyncResult } from "./search-store.ts";
+import { syncFromJsonlAsync, type SyncResult } from "./search-store.ts";
 
 /**
  * Read-only live observation: GET new messages for the pinned groups and the auto-discovered ones every 10
@@ -271,6 +272,7 @@ export async function pollOnce(opts: PollOptions = {}): Promise<PollResult> {
       console.error(JSON.stringify({ periskopePoll: "group-error", group: g.chatName, code }));
       groups.push(emptyGroup(g.chatId, g.chatName, code));
     }
+    await yieldToEventLoop();
   }
   cursor.lastRunAt = iso(at);
 
@@ -296,11 +298,15 @@ export async function pollOnce(opts: PollOptions = {}): Promise<PollResult> {
     }
   }
   saveCursor(root, cursor);
+  await yieldToEventLoop();
   // The poller is the only scheduled loop on the hosted app, so it also runs the 180-day listing-photo sweep.
   // Never fail the poll for it.
   try {
     await exclusive(() => sweepMedia(new PeriskopeStore(root), at));
   } catch {}
+  // Rebuild the search index here, where it can let the event loop run: Auto-Match reads it next and would otherwise rebuild it in one
+  // block. An index that is already current is returned as is, so Auto-Match's own read finds nothing left to do.
+  const searchSyncFirst = await searchSyncSafely(root);
   // Seed or dispatch Auto-Match Alerts (never sends while AUTOMATCH_ALERT_ENABLED is off). The full re-score runs only when a
   // new inbound buyer request arrived since the last run, or 60+ minutes have passed since the last full run (so new or
   // changed CRM listings still alert older requests). Never fail the poll for it.
@@ -308,17 +314,22 @@ export async function pollOnce(opts: PollOptions = {}): Promise<PollResult> {
     if (fullSyncDue(at.getTime())) await runFullAutoMatchSync({ root, env, now: at });
     else console.log(JSON.stringify({ automatchAlert: "skipped", reason: "no new inbound requests" }));
   } catch {}
+  await yieldToEventLoop();
   // Morning daily summary (no-op while DAILY_SUMMARY_ENABLED is off). Never fail the poll for it.
   try {
     await tickDailySummarySafely({ root, env, now: at });
   } catch {}
-  return { at: iso(at), ok: true, groups, fetched, added, alertsAdded, groupsAdded, discovery, searchSync: searchSyncSafely(root), ...(health ? { health } : {}) };
+  await yieldToEventLoop();
+  // The same index again (Auto-Match and the summary do not change it). Report the rebuild if it happened above, as one call did before.
+  const searchSyncLast = await searchSyncSafely(root);
+  const searchSync = searchSyncFirst.ok && searchSyncFirst.counts.rebuilt && searchSyncLast.ok && !searchSyncLast.counts.rebuilt ? searchSyncFirst : searchSyncLast;
+  return { at: iso(at), ok: true, groups, fetched, added, alertsAdded, groupsAdded, discovery, searchSync, ...(health ? { health } : {}) };
 }
 
 /** Rebuilds <root>/search.db from the JSONL when it changed. Never throws: the poll must not fail on the index. */
-function searchSyncSafely(root: string): NonNullable<PollResult["searchSync"]> {
+async function searchSyncSafely(root: string): Promise<NonNullable<PollResult["searchSync"]>> {
   try {
-    return { ok: true, counts: syncFromJsonl(root) };
+    return { ok: true, counts: await syncFromJsonlAsync(root) };
   } catch (e) {
     return { ok: false, code: (e as { code?: string }).code ?? (e as Error).name };
   }
@@ -353,9 +364,10 @@ export async function watchSubscriptionOnce(opts: PollOptions = {}): Promise<voi
 /** Start the 10-minute GET poller once per process. No-op without a key on the first cycle. First cycle runs shortly after start. */
 export function startPeriskopePoller(opts: PollOptions = {}): void {
   if (g.__bopsPeriskopePoll) return;
-  const run = () => {
-    void pollOnce(opts)
-      .then((r) => {
+  // A tick that arrives while the previous poll is still running is skipped: two polls at once would read and rewrite the same files.
+  const runGuarded = singleFlight(
+    () =>
+      pollOnce(opts).then((r) => {
         if (!r.ok) {
           console.log(JSON.stringify({ periskopePoll: r.reason ?? "skipped", at: r.at }));
           return;
@@ -372,8 +384,11 @@ export function startPeriskopePoller(opts: PollOptions = {}): void {
           groupsAdded: r.groupsAdded.map((x) => ({ group: x.group, chatId: x.chatId, members: x.members, source: x.source })),
           groups: r.groups.map((x) => ({ group: x.chatName, fetched: x.fetched, added: x.added, unchanged: x.unchanged, alertsAdded: x.alertsAdded, error: x.error ?? null })),
         }));
-      })
-      .catch((e: Error) => console.error(JSON.stringify({ periskopePoll: "error", error: e.message })));
+      }),
+    () => console.log(JSON.stringify({ periskopePoll: "skipped", reason: "previous poll still running" })),
+  );
+  const run = () => {
+    void runGuarded().catch((e: Error) => console.error(JSON.stringify({ periskopePoll: "error", error: e.message })));
   };
   g.__bopsPeriskopePollKick = setTimeout(run, 5_000);
   g.__bopsPeriskopePoll = setInterval(run, POLL_EVERY_MS);

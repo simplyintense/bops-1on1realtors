@@ -37,6 +37,7 @@ import {
   type UsageKey,
 } from "../flow/search-filters.ts";
 import { dateAst } from "./group-posts.ts";
+import { yieldToEventLoop } from "./event-loop.ts";
 import { resolveAreaKnowledge } from "./area-knowledge-store.ts";
 import { PeriskopeStore } from "./periskope-store.ts";
 
@@ -112,6 +113,17 @@ export class SearchInputError extends Error {}
 export class NotInQueueError extends Error {}
 /** An id that isn't a taught knowledge row. Seeded area and gazetteer rows are not editable, so they are not taught rows either. */
 export class NotTaughtError extends Error {}
+
+/** What a rebuild reads (syncPlan), and the count of rows it could not use (filled in by syncSteps). */
+type SyncPlan = {
+  fp: string;
+  terms: readonly KnownTerm[];
+  overrides: Record<string, KindOverride>;
+  supplyFile: { rows: SourceRow[]; skipped: number };
+  demandFile: { rows: SourceRow[]; skipped: number };
+  guessFor: (text: string) => string | null;
+  skipped?: number;
+};
 
 export type SyncResult = {
   rebuilt: boolean;
@@ -232,14 +244,27 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const hasText = (v: string | null | undefined): boolean => !!v && v.trim().length > 0;
 
+/**
+ * Remembers recent results: dedupe compares each post with every earlier post from the same sender, so the same long text is
+ * normalized again and again. The function is pure, so a remembered answer is the same answer. Bounded: cleared when full.
+ */
+const NORMALIZED = new Map<string, string>();
+const NORMALIZED_MAX = 20_000;
+
 /** Lowercase, accents removed, punctuation and emoji turned into single spaces. */
 export function normalizeText(s: string | null | undefined): string {
-  return (s ?? "")
+  const text = s ?? "";
+  const known = NORMALIZED.get(text);
+  if (known !== undefined) return known;
+  const out = text
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+  if (NORMALIZED.size >= NORMALIZED_MAX) NORMALIZED.clear();
+  NORMALIZED.set(text, out);
+  return out;
 }
 
 /** Equal after normalizing, or token-set similarity at or above NEAR_IDENTICAL. */
@@ -438,6 +463,23 @@ function sameClear(it: Item, r: Rec): boolean {
   return sameListing(it, r) && gap <= CROSS_POST_DAYS * DAY_MS;
 }
 
+/** Runs steps to the end without pausing (the synchronous sync). */
+function runToEnd<T>(steps: Generator<void, T>): T {
+  let r = steps.next();
+  while (!r.done) r = steps.next();
+  return r.value;
+}
+
+/** Runs steps to the end, letting the event loop run at every pause (syncAsync). */
+async function runYielding<T>(steps: Generator<void, T>): Promise<T> {
+  let r = steps.next();
+  while (!r.done) {
+    await yieldToEventLoop();
+    r = steps.next();
+  }
+  return r.value;
+}
+
 const byTime = (a: { sentAt: string; messageId?: string }, b: { sentAt: string; messageId?: string }) =>
   a.sentAt.localeCompare(b.sentAt) || (a.messageId ?? "").localeCompare(b.messageId ?? "");
 
@@ -449,9 +491,19 @@ const byTime = (a: { sentAt: string; messageId?: string }, b: { sentAt: string; 
  * id, first sentAt, groups, message ids and count.
  */
 function dedupe(items: Item[]): Rec[] {
+  return runToEnd(dedupeSteps(items));
+}
+
+/** How many items or rows a rebuild works through between two looks at the event loop (syncAsync). */
+const YIELD_EVERY = 100;
+
+/** dedupe, as steps: it yields every YIELD_EVERY items so a caller that wants to can let the event loop run in between. */
+function* dedupeSteps(items: Item[]): Generator<void, Rec[]> {
   const recs: Rec[] = [];
   const bySender = new Map<string, Rec[]>();
+  let n = 0;
   for (const it of [...items].sort(byTime)) {
+    if (++n % YIELD_EVERY === 0) yield;
     const list = bySender.get(it.senderPhone) ?? [];
     const hit = list.find(
       (r) =>
@@ -891,30 +943,68 @@ export class SearchStore {
    * Counts only: no text, no phone numbers.
    */
   sync(opts: { force?: boolean } = {}): SyncResult {
+    const plan = this.syncPlan(opts);
+    if ("cached" in plan) return plan.cached;
+    const { items, recs } = runToEnd(this.syncSteps(plan));
+    return this.syncApply(plan, items, recs);
+  }
+
+  /**
+   * The same rebuild as sync(), with the event loop let in every YIELD_EVERY rows while the records are read and merged (the work that
+   * takes seconds on a full store), so a request is answered in the middle instead of after. Nothing is locked while it pauses: the
+   * database is written in one transaction at the end, with no pause inside it. The same files and knowledge give the same
+   * result as sync(); a file that changes during a pause makes the next call rebuild again (the fingerprint was taken first).
+   */
+  async syncAsync(opts: { force?: boolean } = {}): Promise<SyncResult> {
+    const plan = this.syncPlan(opts);
+    if ("cached" in plan) return plan.cached;
+    await yieldToEventLoop();
+    const { items, recs } = await runYielding(this.syncSteps(plan));
+    await yieldToEventLoop();
+    return this.syncApply(plan, items, recs);
+  }
+
+  /** Seeds the knowledge, takes the fingerprint, and returns the last counts when nothing changed (else what a rebuild reads). */
+  private syncPlan(opts: { force?: boolean }): { cached: SyncResult } | SyncPlan {
     this.seed();
     const fp = `${fingerprint(this.root)}|${this.knowledgeStamp()}`;
     if (!opts.force && this.meta("fingerprint") === fp) {
       const last = this.meta("last_counts");
-      if (last) return { ...(JSON.parse(last) as SyncResult), rebuilt: false };
+      if (last) return { cached: { ...(JSON.parse(last) as SyncResult), rebuilt: false } };
     }
     const terms = this.knownTerms();
     const overrides = Object.fromEntries(new PeriskopeStore(this.root).kindOverrides().map((o) => [o.messageId, o]));
     const supplyFile = readJsonl(join(this.root, "supply.jsonl"));
     const demandFile = readJsonl(join(this.root, "demand.jsonl"));
     const guessFor = this.guessFinder(terms);
+    return { fp, terms, overrides, supplyFile, demandFile, guessFor };
+  }
+
+  /** Normalizes the rows and merges cross-posts, as steps (see dedupeSteps). */
+  private *syncSteps(plan: SyncPlan): Generator<void, { items: Item[]; recs: Rec[] }> {
+    const { terms, overrides, supplyFile, demandFile, guessFor } = plan;
     // Upsert by messageId: a later line for the same message replaces an earlier one (demand after supply).
     const byId = new Map<string, Item>();
-    let skipped = supplyFile.skipped + demandFile.skipped;
+    plan.skipped = supplyFile.skipped + demandFile.skipped;
+    let n = 0;
     for (const [side, rows] of [["supply", supplyFile.rows], ["demand", demandFile.rows]] as const) {
       for (const raw of rows) {
+        if (++n % YIELD_EVERY === 0) yield;
         const mid = str((raw as { messageId?: unknown }).messageId);
         const it = toItem(raw, side, terms, mid ? overrides[mid] : undefined, guessFor);
-        if (!it) skipped++;
+        if (!it) plan.skipped++;
         else byId.set(it.messageId, it);
       }
     }
     const items = [...byId.values()];
-    const recs = dedupe(items);
+    const recs = yield* dedupeSteps(items);
+    return { items, recs };
+  }
+
+  /** Writes a rebuild's records in one transaction and returns its counts. Owner state (knowledge, explanations) is kept. */
+  private syncApply(plan: SyncPlan, items: Item[], recs: Rec[]): SyncResult {
+    const { fp } = plan;
+    const skipped = plan.skipped ?? 0;
 
     // Explanations the owner gave, by message id. Kept in their own table, so a note survives a rebuild
     // whichever tab the item lands in (queue, supply or demand). A note on a queue row that predates the
@@ -1666,6 +1756,16 @@ export function syncFromJsonl(root: string, opts: { force?: boolean } = {}): Syn
   const store = SearchStore.open(root);
   try {
     return store.sync(opts);
+  } finally {
+    store.close();
+  }
+}
+
+/** syncFromJsonl that lets the event loop run while it works (see SearchStore.syncAsync). */
+export async function syncFromJsonlAsync(root: string, opts: { force?: boolean } = {}): Promise<SyncResult> {
+  const store = SearchStore.open(root);
+  try {
+    return await store.syncAsync(opts);
   } finally {
     store.close();
   }
