@@ -229,7 +229,8 @@ test("(d) the softer live path: its emails carry the tokenized Reply-To and the 
   }
 });
 
-test("(e) size-flex release: a flex-held pair, confirmed, is sent through syncAutoMatchAlerts with the token for its request", async () => {
+test("(e) a listing within 30% under the asked size is sent through syncAutoMatchAlerts with the token for its request", async () => {
+  // After #91 there is no size-flex hold: 900 sq ft against 1,000 is a fit and is sent automatically. The token still has to go out with it.
   const FLEX_ASK = "Looking to rent a 2 bed apartment in Westmoorings, 1,000 sq ft, up to TT$9,000";
   const flexMsg = "msg-reply-to-flex";
   const REQ = requestIdOf(flexMsg);
@@ -242,19 +243,13 @@ test("(e) size-flex release: a flex-held pair, confirmed, is sent through syncAu
   const env = { ...SENDING, ...REPLY_ON };
 
   const pairs = await runPairs(root, LISTINGS_FLEX);
-  const held = pairs.find((p) => p.ask.postId === REQ && p.listing.title === "Flex flat, Westmoorings");
-  assert.equal(held?.sizeHold?.kind, "flex", "900 sq ft against 1,000 is held for a size confirm");
+  const near = pairs.find((p) => p.ask.postId === REQ && p.listing.title === "Flex flat, Westmoorings");
+  assert.equal(near?.sizeHold, undefined, "900 sq ft against 1,000 is a fit, not held for a size confirm");
 
-  // Before the confirm: the held pair is not sent (the fitting one is).
-  const before = recorder();
-  await syncAutoMatchAlerts({ env, root, seam, areas: AREAS, now: NOW, fetch: before.fetch });
-  assert.equal(before.sent.some((s) => s.text.includes("flex-flat")), false);
-
-  new PeriskopeStore(root).confirmSizeFlex([REQ], DANA, NOW.toISOString());
-  const after = recorder();
-  await syncAutoMatchAlerts({ env, root, seam, areas: AREAS, now: NOW, fetch: after.fetch });
-  const flex = after.sent.filter((s) => s.text.includes("flex-flat"));
-  assert.equal(flex.length, 1, "the released pair is sent once");
+  const m = recorder();
+  await syncAutoMatchAlerts({ env, root, seam, areas: AREAS, now: NOW, fetch: m.fetch });
+  const flex = m.sent.filter((s) => s.text.includes("flex-flat"));
+  assert.equal(flex.length, 1, "the near-miss size pair is sent once, with no confirm");
   assert.match(flex[0].reply_to ?? "", TOKENIZED);
   assert.ok(flex[0].reply_to?.startsWith(`am+${REQ}`), "the token is for this request");
   assert.ok(flex[0].text.includes(ALERT_REPLY_FOOTER));
