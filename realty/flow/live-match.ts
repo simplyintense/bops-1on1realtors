@@ -11,6 +11,7 @@ import { followUpsOf, isHidden, listingKey, unavailableListingKeys, type FollowU
 import type { Listing } from "./source.ts";
 import { jsonHits, readOnlyCall, timedOut } from "./requests.ts";
 import { marketTypeOf, propertyCategoryOf } from "./property-category.ts";
+import { isRentOnlySpace } from "./rent-only-space.ts";
 
 /**
  * Real-time matching for a buyer request that arrives from the agents' WhatsApp group (Periskope intake,
@@ -230,7 +231,8 @@ export function bedsFit(r: Pick<LiveRequest, "beds" | "bedsMax">, beds: number):
 /**
  * One of our listings against the request, on the rules that don't need the area: active, sale vs rent, the same kind of
  * place, price within PRICE_BAND (30%) of the budget in the same currency, and bedsFit. A field the listing doesn't give
- * (no price, no beds) can't be checked, so it passes. Shared by matchOurListings and automatch.ts.
+ * (no price, no beds) can't be checked, so it passes. A plaza or mall space (isRentOnlySpace) never fits a sale ask, even when the
+ * CRM types it as sale. Shared by matchOurListings and automatch.ts.
  */
 export function fitsOurListing(r: LiveRequest, l: Listing): boolean {
   const type = r.intent === "rent" ? "rent" : "sale";
@@ -244,6 +246,7 @@ export function fitsOurListing(r: LiveRequest, l: Listing): boolean {
   return (
     l.status === "active" &&
     l.listingType === type &&
+    !(type === "sale" && isRentOnlySpace(l)) &&
     (!cat || categoryOfListing(l) === cat) &&
     (!cp || ((hi === null || cp <= hi) && (lo === null || cp >= lo))) &&
     bedsFit(r, l.beds)

@@ -301,3 +301,23 @@ test("a USD ask is read in TT$ (its equivalent at the fixed rate): 29% over the 
   assert.equal(fits(Math.round(budgetTtd * 1.29)), true, "29% over the equivalent");
   assert.equal(fits(Math.round(budgetTtd * 1.31)), false, "31% over the equivalent");
 });
+
+test("a plaza or mall space typed sale never fits a sale ask, but a rent-typed one still fits a rent ask in the same place", () => {
+  const sale: LiveRequest = { intent: "buy", area: "Westmoorings", beds: null, propertyType: "commercial", priceMin: null, priceMax: 2_000_000, currency: "TTD", monthly: false };
+  const rent: LiveRequest = { intent: "rent", area: "Westmoorings", beds: null, propertyType: "commercial", priceMin: null, priceMax: 20_000, currency: "TTD", monthly: true };
+  const plazaSale = BAND_LISTING({ id: "p-sale", title: "Atlantic Plaza - Point Lisas", listingType: "sale", propertyKind: "commercial", price: 1_750_000, beds: 0 });
+  assert.equal(fitsOurListing(sale, plazaSale), false, "a plaza typed sale is a rental: not for a sale ask");
+  const plazaRent = BAND_LISTING({ id: "p-rent", title: "Atlantic Plaza - Point Lisas", listingType: "rent", propertyKind: "commercial", price: 18_000, beds: 0 });
+  assert.equal(fitsOurListing(rent, plazaRent), true, "the same place still fits a rent ask");
+  assert.equal(fitsOurListing(rent, { ...plazaSale, listingType: "sale" }), false, "a sale-typed plaza is not a rent listing either");
+});
+
+test("a residential 'For Sale' and a commercial sale that is not a plaza still fit a sale ask", () => {
+  const residential: LiveRequest = { intent: "buy", area: "Arima", beds: 3, propertyType: "house", priceMin: null, priceMax: 2_000_000, currency: "TTD", monthly: false };
+  const mandalay = BAND_LISTING({ id: "mg", title: "Mandalay Gardens, Buena Vista Estate, Arima – For Sale", listingType: "sale", area: "Arima", propertyKind: "residential_sale", price: 1_900_000, beds: 3 });
+  assert.equal(fitsOurListing(residential, mandalay), true);
+
+  const commercial: LiveRequest = { intent: "buy", area: "Eccles", beds: null, propertyType: "commercial", priceMin: null, priceMax: 2_000_000, currency: "TTD", monthly: false };
+  const distribution = BAND_LISTING({ id: "dc", title: "Eccles, Guyana - Distribution Center for Sale", listingType: "sale", area: "Eccles", propertyKind: "commercial", price: 1_900_000, beds: 0 });
+  assert.equal(fitsOurListing(commercial, distribution), true);
+});

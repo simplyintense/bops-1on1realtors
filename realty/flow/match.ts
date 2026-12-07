@@ -1,6 +1,7 @@
 import { areaTier, ExactAreaFallback, exactRef, refFor, TIER_RANK, type AreaResolver, type MatchTier } from "./areas.ts";
 import type { Inquiry } from "./engine.ts";
 import type { CoBrokeHit, MarketCriteria } from "./market-search.ts";
+import { isRentOnlySpace } from "./rent-only-space.ts";
 import type { Listing } from "./source.ts";
 
 /**
@@ -34,12 +35,16 @@ export function marketCriteria(inq: Inquiry): MarketCriteria {
   };
 }
 
-/** Our listing against the inquiry, with the area left out (that's the tier). */
+/**
+ * Our listing against the inquiry, with the area left out (that's the tier). A plaza or mall space (isRentOnlySpace) is never
+ * a fit for a sale inquiry, even when the CRM types it as sale.
+ */
 function fitsOurs(inq: Inquiry, l: Listing): boolean {
   return (
     l.status === "active" &&
     l.id !== inq.listingId &&
     (!inq.listingType || l.listingType === inq.listingType) &&
+    !(inq.listingType === "sale" && isRentOnlySpace(l)) &&
     (!inq.budget || (l.currency === inq.budget.currency && l.price <= inq.budget.max)) &&
     (!inq.beds || l.beds >= inq.beds)
   );
