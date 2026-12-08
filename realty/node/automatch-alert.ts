@@ -32,6 +32,7 @@ import { FIRST_REVIEW_SEEDS, resolveReviewSeeds, reviewKeysOf } from "../flow/au
 import { shortListingTitle } from "../flow/listing-title.ts";
 import { runtimeEnv, type Env } from "../flow/env.ts";
 import type { SeamAgent } from "../flow/crm-seam.ts";
+import { isOwnAgentListing, type AgentIdentity } from "../flow/agent-identity.ts";
 import { hasResendKey, resendApiKey, resendInputOf, sendResendEmail, type SendFetch } from "./automatch-alert-resend.ts";
 import { replyToForAlert } from "./automatch-alert-reply.ts";
 import { digestRows, foldedAlertSiblings } from "../flow/admin-digest.ts";
@@ -104,6 +105,14 @@ function asInput(row: AutomatchRow, agents: readonly SeamAgent[]): AlertInput {
   return { ...row, agentEmail: email };
 }
 
+/**
+ * Never an alert for a request the listing's own agent posted (automatchRun already leaves these out; this is the second check at the
+ * point an alert is built). Pure.
+ */
+export function notOwnListingRows(rows: readonly AutomatchRow[], agents: readonly AgentIdentity[]): AutomatchRow[] {
+  return rows.filter((r) => !isOwnAgentListing({ phone: r.ask.senderPhone || r.ask.sender }, r.listing.agentId ?? 0, agents));
+}
+
 export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } = {}): Promise<AlertLoad> {
   const env = o.env ?? runtimeEnv();
   const root = o.root ?? periskopeRoot(env);
@@ -111,13 +120,14 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const { result, agents, crm } = await automatchRun({ ...o, env, root, now });
   const store = new PeriskopeStore(root);
   const opts = alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test });
-  const inputs = emailable(result.pairs).map((p) => asInput(p, agents));
+  const sendable = notOwnListingRows(emailable(result.pairs), agents);
+  const inputs = sendable.map((p) => asInput(p, agents));
   const alerts = buildAutoMatchAlerts(inputs, opts);
   attachReplyTo(alerts, env);
   const sent = store.automatchAlertSentRows();
   const enabled = alertEnabled(env);
   const sendExisting = alertSendExisting(env);
-  const holdKeys = reviewKeysOf(resolveReviewSeeds(emailable(result.pairs), FIRST_REVIEW_SEEDS));
+  const holdKeys = reviewKeysOf(resolveReviewSeeds(sendable, FIRST_REVIEW_SEEDS));
   const plan = planAlertDispatch(alerts, sent, { enabled, sendExisting, holdKeys });
   const state = alertSendState(env);
   const hasTransport = hasResendKey(env);
@@ -468,9 +478,10 @@ export async function sendBaselineAutoMatchAlerts(
   const store = new PeriskopeStore(root);
   const sentRows = store.automatchAlertSentRows();
   const opts = { ...alertOptsFromEnv(env, now, { statuses: store.matchStatuses() }), oneShot: true };
-  const inputs = emailable(result.pairs).map((p) => asInput(p, agents));
+  const sendable = notOwnListingRows(emailable(result.pairs), agents);
+  const inputs = sendable.map((p) => asInput(p, agents));
   const inputByKey = new Map(inputs.map((r) => [`${r.ask.postId}|${r.listingKey}`, r]));
-  const resolved = resolveReviewSeeds(emailable(result.pairs), FIRST_REVIEW_SEEDS);
+  const resolved = resolveReviewSeeds(sendable, FIRST_REVIEW_SEEDS);
   const reviewKeys = reviewKeysOf(resolved);
   const skipped: OneShotSkipped[] = [];
   for (const r of resolved) {

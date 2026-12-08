@@ -456,6 +456,10 @@ Node helpers live in `realty/node/periskope-store.ts` and `realty/node/periskope
 store, outbox, staff functions). The staff routes are `/api/intake/periskope/consent` and
 `/api/intake/periskope/opt-out`.
 
+**`REALTY_AGENT_ALT_PHONES`** (optional, JSON): the second WhatsApp numbers an agent posts from, keyed by the agent's CRM id,
+e.g. `{"125":["+18685551234"]}`. A post from one of them is that agent's own, so Auto-Match never pairs it with their own listing
+(`realty/flow/agent-identity.ts`). Bad JSON is ignored (no alt phones), and the CRM phone and email are always checked too.
+
 ### Before a flag flip or bulk re-tag
 
 Run the Auto-Match alert dry run before any data flag is flipped (`DESK_CONTROLLED_PLACES`, `AUTOMATCH_ALERT_ENABLED`, ...)
