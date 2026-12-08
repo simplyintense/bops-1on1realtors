@@ -8,6 +8,7 @@ import { CRM_UNREACHABLE_TEXT, type CrmListingsState, type CrmReadiness, type Cr
 import { learnFromFeedback, ourListingKey, listingFingerprint } from "../flow/agent-feedback.ts";
 import { applyFurtherFeedback } from "../flow/feedback-effects.ts";
 import { isListingHolderAsk, isOurAgentAsk } from "../flow/demand-identity.ts";
+import { parseAgentAltPhones, withAltPhones } from "../flow/agent-identity.ts";
 import { listingTitleUnavailable } from "../flow/live-crm.ts";
 import { agentAssignmentCounts, agentIdOf, applyOwnerAgentFilter, parseOwnerAgentFilter, recountBands, scopeAutomatchPairs, type AgentAssignmentCount } from "../flow/automatch-scope.ts";
 import { listingTypeWord } from "../flow/listing-title.ts";
@@ -169,13 +170,15 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   const root = o.root ?? periskopeRoot(env);
   const seam = o.seam ?? crmSeamFromEnv(env, o.fetcher);
   let agentsRejected = false;
-  const [crm, agents] = await Promise.all([
+  const [crm, agentsRead] = await Promise.all([
     seam.listings().catch((): CrmListingsState => ({ status: "not-connected", text: CRM_UNREACHABLE_TEXT })),
     seam.agents().catch((): SeamAgent[] => {
       agentsRejected = true;
       return [];
     }),
   ]);
+  // The second numbers agents post from (REALTY_AGENT_ALT_PHONES), so a post from them is recognised as that agent's own.
+  const agents = withAltPhones(agentsRead, parseAgentAltPhones(env.REALTY_AGENT_ALT_PHONES));
   // Read after listings() and agents(): the seam says whether those reads were complete (no readiness: complete).
   const ready = seam.readiness?.() ?? { complete: true, missing: [] };
   const missing = [...new Set([...(agentsRejected ? ["agents"] : []), ...ready.missing])];
@@ -219,7 +222,7 @@ export async function automatchRun(o: AutomatchOpts = {}): Promise<{ result: Aut
   // The furnishing and kind penalties hold after feedback that rescored a pair from its parts.
   const further = reapplyPenalties(applyFurtherFeedback(learned, statuses, postIdOf));
   // A listing's holding agent asking for their own listing is not a buyer, and a listing's own advert is not a request for it: both left out before the folding and the bands.
-  const others = further.filter((p) => !isListingHolderAsk(p.ask.sender, p.listing.agentId, agents) && !isOwnListingAdvert(p.ask, p.listing));
+  const others = further.filter((p) => !isListingHolderAsk(p.ask.sender || byId.get(p.ask.id)?.senderPhone || null, p.listing.agentId, agents) && !isOwnListingAdvert(p.ask, p.listing));
   // A marked copy (a status on this ask's request and listing) stands for its repost group.
   const marks = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
   const hasMark = (askId: string, listing: Listing) => {

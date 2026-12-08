@@ -1,4 +1,5 @@
 import { ASK_FOLD_DAYS, sameDemandAsk, type AskFacts } from "./ask-match.ts";
+import { isOwnAgentListing } from "./agent-identity.ts";
 import type { FeedbackReason, MatchStatus } from "./match-status.ts";
 
 /**
@@ -93,25 +94,29 @@ export function looksLikeOurFirm(raw: string | null | undefined): boolean {
   return OUR_FIRM.test((raw ?? "").trim());
 }
 
-/** True when the WhatsApp sender is a 1on1 agent (their CRM phone, or a 1on1 firm on the post). */
+/** True when the WhatsApp sender is a 1on1 agent (their CRM phone or an alt phone, or a 1on1 firm on the post). */
 export function isOurAgentAsk(
   ask: { sender?: string | null; senderPhone?: string | null; firm?: string | null; senderName?: string | null },
-  agents: readonly { phone?: string | null; name?: string | null }[],
+  agents: readonly { phone?: string | null; altPhones?: readonly string[]; name?: string | null }[],
 ): boolean {
   const phone = ask.senderPhone || ask.sender || "";
   const tail = phoneTail(phone);
-  if (tail && agents.some((a) => phoneTail(a.phone) === tail)) return true;
+  if (tail && agents.some((a) => [a.phone, ...(a.altPhones ?? [])].some((p) => phoneTail(p) === tail))) return true;
   if (looksLikeOurFirm(ask.firm) || looksLikeOurFirm(ask.senderName)) return true;
   return false;
 }
 
 /**
- * True when the ask came from the agent who holds the listing (the CRM agent whose id is the listing's agentId, by phone). An agent
- * asking for their own listing isn't a buyer, so Automatch leaves it out. Other 1on1 agents' asks are not this. Pure.
+ * True when the ask came from the agent who holds the listing: the same CRM agent as the listing's agentId, by phone (or an alt
+ * phone) or email (agent-identity.ts). An agent asking for their own listing isn't a buyer, so Automatch leaves it out. Other 1on1
+ * agents' asks, even from the same firm, are not this. Pure.
  */
-export function isListingHolderAsk(sender: string | null | undefined, listingAgentId: number, agents: readonly { id: number; phone?: string | null }[]): boolean {
-  if (!(listingAgentId > 0)) return false;
-  return sameSender(sender, agents.find((a) => a.id === listingAgentId)?.phone);
+export function isListingHolderAsk(
+  sender: string | null | undefined,
+  listingAgentId: number,
+  agents: readonly { id: number; phone?: string | null; altPhones?: readonly string[]; email?: string | null }[],
+): boolean {
+  return isOwnAgentListing({ phone: sender }, listingAgentId, agents);
 }
 
 /** An outcome on this listing that should stop a later similar alert. */

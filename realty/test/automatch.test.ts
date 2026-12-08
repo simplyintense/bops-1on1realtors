@@ -947,3 +947,20 @@ test("automatchPairs on the price band: a rent 29% over is a pair; 31% over is n
   assert.deepEqual(pairs.map((p) => p.listing.id), ["in-band"]);
   assert.ok(pairs[0].parts.price > 0 && pairs[0].parts.price < 1, "the 29%-over pair keeps a small price part");
 });
+
+test("a request from the listing agent's second number is not paired with their own listing; a buyer's request on it is kept", async () => {
+  // Dana posts from a second WhatsApp number that isn't the phone on her CRM row (DANA.phone is null): REALTY_AGENT_ALT_PHONES says it's hers.
+  const ownAltPost = DEMAND_ROW({ messageId: "msg-dana-second-number", senderPhone: "+18685550177" });
+  const buyerPost = DEMAND_ROW({ messageId: "msg-buyer-request", senderPhone: "+18685550199" });
+  const root = storeRoot([ownAltPost, buyerPost]);
+  const { seam } = fakeSeam([HELD_BY_DANA], [DANA]);
+  const senders = (r: Awaited<ReturnType<typeof loadAutomatch>>) => r.pairs.map((p) => [p.ask.senderPhone, p.listing.agentId]);
+
+  const unset = await loadAutomatch({ env: GATE, root, seam, areas: AREAS, now: NOW });
+  assert.deepEqual(senders(unset).sort(), [["+18685550177", 7], ["+18685550199", 7]], "without the alt phone, Dana's post is still a pair (the bug)");
+
+  const altEnv = { ...GATE, REALTY_AGENT_ALT_PHONES: JSON.stringify({ "7": ["+18685550177"] }) };
+  const set = await loadAutomatch({ env: altEnv, root, seam, areas: AREAS, now: NOW });
+  assert.deepEqual(senders(set), [["+18685550199", 7]], "with it, Dana's own post is left out and the buyer's stays on her listing");
+  assert.equal(set.demand, 2, "demand is still the run's total");
+});
