@@ -100,7 +100,7 @@ export function buildSoftAutoMatchAlerts(
   o: AlertBuildOpts & { allowlist?: readonly string[] },
 ): { alerts: AutoMatchAlert[]; siblings: { requestId: string; listingKey: string }[] } {
   const include = (r: SoftInput) => isSoftCandidate(r, o.now);
-  const kept = digestRows(rows, o.statuses, include);
+  const kept = digestRows(rows, o.statuses, include, o.handled);
   const used = new Set<string>();
   const built = kept.map((r) => buildAutoMatchAlert(r, { ...o, soft: true, usedSubjects: used }));
   const allow = o.allowlist ?? [];

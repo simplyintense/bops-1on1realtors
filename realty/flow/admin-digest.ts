@@ -1,6 +1,7 @@
 import { bandOf } from "./automatch.ts";
 import { sizeUnconfirmedMayBeEmailed } from "./size-gate.ts";
-import { demandIdentityOf, isSuppressedSimilarAsk, sameDemandIdentity } from "./demand-identity.ts";
+import { demandIdentityOf, isSuppressedSimilarAsk } from "./demand-identity.ts";
+import { areSiblingListings, sameRequestForAlert, type HandledAlert } from "./alert-dedupe.ts";
 import { askLine, leadCardId, leadMessage, listingPriceText, waUrlFor, type LeadInput } from "./automatch-leads.ts";
 import { dateAst } from "./ast-time.ts";
 import { isUsd } from "./fx.ts";
@@ -146,9 +147,12 @@ function leadAskOfRequest(rows: readonly LeadInput[], statuses: readonly StatusR
 /**
  * The strong rows that go in the digest (and in agent alerts): one per request and listing (the best score stands),
  * score 75 and above, with a request id, no outcome yet, not a suppressed similar later request, and not a 1on1
- * agent asking another 1on1 listing. Same-demand reposts on one listing fold to the best row. Best first.
+ * agent asking another 1on1 listing. Same-demand reposts on one listing fold to the best row (sameRequestForAlert: the same sender or
+ * near-identical text, or a cross-sender repost of a long request). Sibling units of one request (alert-dedupe.ts areSiblingListings)
+ * fold to one row: the representative is the one already sent (`handled`), else the better score, then the lower listing id, then the
+ * earlier row. The others are listed on the row's `siblings`. Best first.
  */
-export function digestRows<T extends LeadInput>(rows: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): T[] {
+export function digestRows<T extends LeadInput>(rows: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow, handled: readonly HandledAlert[] = []): T[] {
   const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
   const askOfRequest = leadAskOfRequest(rows, statuses);
   const bestExact = new Map<string, T>();
@@ -165,17 +169,87 @@ export function digestRows<T extends LeadInput>(rows: readonly T[], statuses: re
   const kept: T[] = [];
   for (const r of candidates) {
     const ident = identityOfLead(r);
-    const hit = kept.find((k) => k.listingKey === r.listingKey && sameDemandIdentity(identityOfLead(k), ident));
+    const hit = kept.find((k) => k.listingKey === r.listingKey && sameRequestForAlert(identityOfLead(k), ident));
     if (!hit) kept.push(r);
   }
-  return kept;
+  return foldSiblingUnits(kept, handled);
+}
+
+/** Whether two rows are the same request for the sibling fold: the same ask id, or the same demand (alert-dedupe.ts). */
+function sameRequestRow(a: LeadInput, b: LeadInput): boolean {
+  if (a.ask.postId && a.ask.postId === b.ask.postId) return true;
+  return sameRequestForAlert(identityOfLead(a), identityOfLead(b));
+}
+
+/** A CRM listing id as a number, when it is all digits (the lower id wins a tie); null otherwise. */
+const numericId = (id: string | undefined): number | null => (id && /^\d+$/.test(id) ? Number(id) : null);
+
+/**
+ * The sibling pass on the kept rows (best first): a row folds into a kept row for the same request when the listings are sibling
+ * units (areSiblingListings). The representative of each group is the row already sent (a handled pair), else the better score,
+ * else the lower numeric listing id, else the earlier row. A winning row takes the group's place (the slot of the row it replaces),
+ * and the others are copied onto it as `siblings`. Output is best score first, ties in slot order. Rows with no siblings are
+ * returned as they came.
+ */
+function foldSiblingUnits<T extends LeadInput>(kept: readonly T[], handled: readonly HandledAlert[]): T[] {
+  const sent = new Set<string>();
+  for (const h of handled) {
+    sent.add(`${h.requestId}|${h.listingKey}`);
+    if (h.listingId) sent.add(`${h.requestId}|${h.listingId}`);
+  }
+  const isHandled = (r: T): boolean => {
+    const id = r.ask.postId;
+    if (!id) return false;
+    return sent.has(`${id}|${r.listingKey}`) || (!!r.listing.id && sent.has(`${id}|${r.listing.id}`));
+  };
+  const winsOver = (r: { row: T; pos: number }, k: { row: T; pos: number }): boolean => {
+    const hr = isHandled(r.row);
+    const hk = isHandled(k.row);
+    if (hr !== hk) return hr;
+    if (r.row.score !== k.row.score) return r.row.score > k.row.score;
+    const ir = numericId(r.row.listing.id);
+    const ik = numericId(k.row.listing.id);
+    if (ir != null && ik != null && ir !== ik) return ir < ik;
+    return r.pos < k.pos;
+  };
+  const units: { rep: { row: T; pos: number }; slot: number; folded: T[] }[] = [];
+  kept.forEach((row, pos) => {
+    const u = units.find((x) => sameRequestRow(x.rep.row, row) && areSiblingListings(x.rep.row.listing, row.listing));
+    if (!u) {
+      units.push({ rep: { row, pos }, slot: pos, folded: [] });
+      return;
+    }
+    if (winsOver({ row, pos }, u.rep)) {
+      u.folded.push(u.rep.row);
+      u.rep = { row, pos };
+    } else {
+      u.folded.push(row);
+    }
+  });
+  const out = units.map((u) => ({
+    score: u.rep.row.score,
+    slot: u.slot,
+    row: u.folded.length ? { ...u.rep.row, siblings: u.folded.map(siblingOf) } : u.rep.row,
+  }));
+  out.sort((a, b) => b.score - a.score || a.slot - b.slot);
+  return out.map((x) => x.row);
+}
+
+/** A folded sibling as the alert's "Also matches" line reads it: its id, its short title and its listing url. */
+function siblingOf(r: LeadInput): { id?: string; title: string; url: string | null } {
+  return { ...(r.listing.id ? { id: r.listing.id } : {}), title: shortListingTitle(r.listing), url: r.listing.url };
 }
 
 /** A strong row (75 and above): what the digest and the strong alerts read. */
 /** The strong rows the alerts and the digest take. A row whose size is unconfirmed is taken only while it is still strong after the penalty. */
 const isStrongRow = (r: LeadInput): boolean => (r.sizeUnknown ? sizeUnconfirmedMayBeEmailed(bandOf(r.score)) : bandOf(r.score) === "strong");
 
-/** Request/listing keys that folded under a kept digest row, so they can be recorded as suppressed rather than emailed later. */
+/**
+ * Request/listing keys that folded under a kept digest row, so they can be recorded as suppressed rather than emailed later. These
+ * are the included rows that are neither kept nor actioned and that fold under a kept row by the same rules digestRows uses: the same
+ * listing with the same request (sameRequestForAlert), or a sibling unit of the same request (areSiblingListings). A pair that is
+ * kept itself (the same request and listing key) is never listed. Pass digestRows' output as `kept`, with the same `include`.
+ */
 export function foldedAlertSiblings<T extends LeadInput>(rows: readonly T[], kept: readonly T[], statuses: readonly StatusRow[], include: (r: T) => boolean = isStrongRow): { requestId: string; listingKey: string; listingId?: string }[] {
   const keepKeys = new Set(kept.map((r) => `${r.ask.postId}|${r.listingKey}`));
   const actioned = new Set(statuses.map((s) => `${s.requestId}|${s.listingKey}`));
@@ -185,7 +259,12 @@ export function foldedAlertSiblings<T extends LeadInput>(rows: readonly T[], kep
     const key = `${r.ask.postId}|${r.listingKey}`;
     if (keepKeys.has(key) || actioned.has(key)) continue;
     const ident = identityOfLead(r);
-    if (kept.some((k) => k.listingKey === r.listingKey && sameDemandIdentity(identityOfLead(k), ident))) {
+    const folds = kept.some(
+      (k) =>
+        (k.listingKey === r.listingKey && sameRequestForAlert(identityOfLead(k), ident)) ||
+        (sameRequestRow(k, r) && areSiblingListings(k.listing, r.listing)),
+    );
+    if (folds) {
       out.push({ requestId: r.ask.postId, listingKey: r.listingKey, ...(r.listing.id ? { listingId: r.listing.id } : {}) });
     }
   }

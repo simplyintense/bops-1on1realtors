@@ -36,6 +36,7 @@ import { isOwnAgentListing, type AgentIdentity } from "../flow/agent-identity.ts
 import { hasResendKey, resendApiKey, resendInputOf, sendResendEmail, type SendFetch } from "./automatch-alert-resend.ts";
 import { replyToForAlert } from "./automatch-alert-reply.ts";
 import { digestRows, foldedAlertSiblings } from "../flow/admin-digest.ts";
+import { handledOfSent } from "../flow/alert-dedupe.ts";
 import { bandOf } from "../flow/automatch.ts";
 import {
   buildSoftAutoMatchAlerts,
@@ -119,19 +120,22 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const now = o.now ?? new Date();
   const { result, agents, crm } = await automatchRun({ ...o, env, root, now });
   const store = new PeriskopeStore(root);
-  const opts = alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test });
+  // What has already been sent for a pair, strong and soft: a sibling unit already sent stays the one the alert names (alert-dedupe.ts).
+  const sent = store.automatchAlertSentRows();
+  const softSent = store.softAlertSentRows();
+  const handled = handledOfSent(sent);
+  const opts = { ...alertOptsFromEnv(env, now, { statuses: store.matchStatuses(), test: o.test }), handled };
   const sendable = notOwnListingRows(emailable(result.pairs), agents);
   const inputs = sendable.map((p) => asInput(p, agents));
   const alerts = buildAutoMatchAlerts(inputs, opts);
   attachReplyTo(alerts, env);
-  const sent = store.automatchAlertSentRows();
   const enabled = alertEnabled(env);
   const sendExisting = alertSendExisting(env);
   const holdKeys = reviewKeysOf(resolveReviewSeeds(sendable, FIRST_REVIEW_SEEDS));
   const plan = planAlertDispatch(alerts, sent, { enabled, sendExisting, holdKeys });
   const state = alertSendState(env);
   const hasTransport = hasResendKey(env);
-  const kept = digestRows(inputs, opts.statuses);
+  const kept = digestRows(inputs, opts.statuses, undefined, handled);
   const siblings = foldedAlertSiblings(inputs, kept, opts.statuses);
   const ourAgent = inputs.flatMap((r) =>
     r.ourAgent && bandOf(r.score) === "strong" && r.ask.postId ? [{ requestId: r.ask.postId, listingKey: r.listingKey, ...listingIdPart(r.listing.id) }] : [],
@@ -139,9 +143,8 @@ export async function loadAutoMatchAlerts(o: AutomatchOpts & { test?: boolean } 
   const recordSuppressed: AlertSentRow[] = [...siblings, ...ourAgent].map((r) => ({ ...r, at: now.toISOString(), kind: "suppressed" as const }));
   const preview = softAlertPreview(env);
   const live = softAlertEnabled(env) && enabled && !preview;
-  const built = buildSoftAutoMatchAlerts(inputs, opts);
+  const built = buildSoftAutoMatchAlerts(inputs, { ...opts, handled: [...handled, ...handledOfSent(softSent)] });
   attachReplyTo(built.alerts, env);
-  const softSent = store.softAlertSentRows();
   const softPlan = planSoftDispatch(built.alerts, softSent, sent, { live, preview });
   // An incomplete CRM read (an agent or listing table, or the places) fails closed: the alerts stay for the page, but nothing is planned,
   // sent or recorded, so the next complete run sends each pair once, as normal.

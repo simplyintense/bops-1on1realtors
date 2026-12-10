@@ -1,6 +1,7 @@
 import { ALERT_REPLY_FOOTER, alertReplyEnabled } from "./automatch-alert-reply.ts";
 import { bandOf } from "./automatch.ts";
 import { digestRows, escapeHtml, publicBaseUrl, DEFAULT_PUBLIC_URL } from "./admin-digest.ts";
+import type { HandledAlert } from "./alert-dedupe.ts";
 import { dayKeyAst, longDateAst, shortDateTimeAst, timeAst12 } from "./ast-time.ts";
 import { firstNameOf, leadCardId, leadMessage, listingPriceText, publicListingUrl, waUrlFor, type LeadInput } from "./automatch-leads.ts";
 import type { Env } from "./env.ts";
@@ -190,6 +191,11 @@ export type AlertBuildOpts = {
   replyTo?: string;
   /** The softer "potential match, budget not given" email (automatch-soft-alert.ts): its own subject, opening and fit lines. */
   soft?: boolean;
+  /**
+   * The sent records (kind "sent") for the alert dedupe: a sibling unit already sent for a request stays the representative, so a
+   * rebuild does not send the other unit again (digestRows). Absent or empty: the better score decides.
+   */
+  handled?: readonly HandledAlert[];
 };
 
 /** The From display name and whether the body is attributed to Miles. */
@@ -527,6 +533,24 @@ export function fitClauses(r: LeadInput): string[] {
   return out;
 }
 
+/** The "Also matches" line's cap: this many sibling units are named, the rest are counted ("and N more"). */
+export const ALSO_MATCHES_MAX = 3;
+
+/**
+ * The line that names the sibling units folded under a kept row: "Also matches, same price and size: <short title> (<url>); …; and N
+ * more". Null when there are none. A sibling's url is shown only when it is a public listing link (publicListingUrl). Pure.
+ */
+export function alsoMatchesLine(siblings: readonly { title: string; url: string | null }[] | undefined): string | null {
+  if (!siblings?.length) return null;
+  const shown = siblings.slice(0, ALSO_MATCHES_MAX).map((s) => {
+    const url = publicListingUrl(s.url);
+    return url ? `${s.title} (${url})` : s.title;
+  });
+  const more = siblings.length - shown.length;
+  if (more > 0) shown.push(`and ${more} more`);
+  return `Also matches, same price and size: ${shown.join("; ")}`;
+}
+
 /**
  * The recommendation: one sentence, "This is a strong fit: …", built from fitClauses. A pair whose size is unconfirmed (sizeUnknown)
  * says so in the same paragraph, so the agent checks the floor area before calling. Pure.
@@ -597,6 +621,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
     listing: { title: listingTitle, price: listingPriceText(r.listing, r.ask.listingType) },
     usd: isUsd(r.ask.currency),
     fit: o.soft ? softFitText(r) : matchFitText(r),
+    also: alsoMatchesLine(r.siblings),
     caveat: extraNeedsCaveat(r.ask.originalText),
     publicUrl: publicListingUrl(r.listing.url),
     message,
@@ -635,7 +660,7 @@ export function buildAutoMatchAlert(r: AlertInput, o: AlertBuildOpts & { usedSub
 /** One alert per strong, not-yet-actioned match (the same rows as the admin digest), then the allowlist if one was given. */
 export function buildAutoMatchAlerts(rows: readonly AlertInput[], o: AlertBuildOpts & { allowlist?: readonly string[] }): AutoMatchAlert[] {
   const usedSubjects = new Set<string>();
-  const alerts = digestRows(rows, o.statuses).map((r) => buildAutoMatchAlert(r as AlertInput, { ...o, usedSubjects }));
+  const alerts = digestRows(rows, o.statuses, undefined, o.handled).map((r) => buildAutoMatchAlert(r as AlertInput, { ...o, usedSubjects }));
   const allowlist = o.allowlist ?? [];
   return allowlist.length ? alerts.filter((a) => allowedRecipient(a.to, allowlist)) : alerts;
 }
@@ -654,6 +679,8 @@ type RenderView = {
   listing: { title: string; price: string | null };
   usd: boolean;
   fit: string;
+  /** The "Also matches" line for sibling units folded under this row, or null. */
+  also: string | null;
   caveat: string | null;
   /** The public 1on1realtors.com listing link, or null. */
   publicUrl: string | null;
@@ -689,6 +716,7 @@ function renderText(v: RenderView): string {
   out.push("The match", `${v.listing.title} · ${v.listing.price ?? NO_PRICE}`);
   if (v.usd) out.push(`Note: ${NOTE_USD}`);
   out.push(v.fit);
+  if (v.also) out.push(v.also);
   if (v.caveat) out.push(v.caveat);
   if (v.publicUrl) out.push("View the property:", v.publicUrl);
   else out.push(`View the property: ${NO_LINK}.`);
@@ -726,6 +754,7 @@ function renderHtml(v: RenderView): string {
     `<p><strong>${e(v.listing.title)}</strong> · ${e(v.listing.price ?? NO_PRICE)}</p>`,
     v.usd ? `<p>${e(`Note: ${NOTE_USD}`)}</p>` : "",
     `<p>${e(v.fit)}</p>`,
+    v.also ? `<p>${e(v.also)}</p>` : "",
     v.caveat ? `<p>${e(v.caveat)}</p>` : "",
     v.publicUrl
       ? `<p>View the property: <a href="${e(v.publicUrl)}">here</a></p>`
