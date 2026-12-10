@@ -39,6 +39,12 @@ export type LeadInput = {
   asked?: number;
   /** Every post id the row folds, the representative's own included. A mark or an alert under any of them is this row's. */
   foldedPostIds?: string[];
+  /**
+   * The sibling units this row stands for in the alert dedupe (admin-digest.ts digestRows): the same request matched other listings
+   * that are the same building sold as units (alert-dedupe.ts areSiblingListings). Each is the short title and the public url, for
+   * the "Also matches" line. Absent when the row folds no sibling. The row itself is the one kept (its listing is the alert's).
+   */
+  siblings?: { id?: string; title: string; url: string | null }[];
   /** The square footage hold on the row, when the agent still has to confirm it (size-gate.ts). Shown on the card. */
   sizeHold?: SizeHold;
   /** The agent's "client is flexible on size" confirm on the row: who and when (size-flex.ts). */
