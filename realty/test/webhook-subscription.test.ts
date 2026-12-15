@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { checkSubscription, SUBSCRIPTION_CHECK_MS } from "../node/webhook-health.ts";
 import { WEBHOOK_HEALTH_LOG } from "../node/webhook-health-log.ts";
 import { PERISKOPE_WEBHOOKS_URL } from "../node/webhook-resubscribe.ts";
-import { readWebhookStatus, webhookStatusLabel, WEBHOOK_STATUS_FILE } from "../node/webhook-status.ts";
+import { readWebhookStatus, webhookStatusLabel, WEBHOOK_STATUS_FILE, writeWebhookStatus } from "../node/webhook-status.ts";
 
 /** The subscription watchdog with fakes only: the webhook API (GET/PATCH) and Resend. No live calls. */
 
@@ -24,6 +24,10 @@ function fakeApi(start: { subscribed: boolean } | null) {
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     if (String(url).startsWith("https://api.resend.com")) return json(200, { id: "email-1" });
     if (method === "GET" && String(url).startsWith(PERISKOPE_WEBHOOKS_URL)) return json(200, row ? [row] : []);
+    if (method === "POST" && !row) {
+      row = { id: "row-new", hook_url: HOOK, integration_name: "message.created", is_subscribed: true };
+      return json(201, row);
+    }
     if (method === "PATCH" && row) {
       row = { ...row, is_subscribed: JSON.parse(String(init.body)).isSubscribed };
       return json(200, row);
@@ -34,6 +38,19 @@ function fakeApi(start: { subscribed: boolean } | null) {
 }
 
 const world = () => mkdtempSync(join(tmpdir(), "webhook-sub-"));
+
+/** Seed webhook-status.json with the silence detector's verdict (the watchdog reads health.state). */
+function seedHealth(root: string, state: "UP" | "DOWN") {
+  writeWebhookStatus(root, {
+    lastAcceptedAt: null,
+    lastEventType: null,
+    lastGroupName: null,
+    lastOutcome: null,
+    acceptedCount: 0,
+    health: { state, lagMs: null, checkedAt: NOW.toISOString(), downSince: null, pendingAlert: null, lastReconnectAt: null, lastReconnect: null, gap: null },
+  });
+}
+const emails = (api: ReturnType<typeof fakeApi>) => api.calls.filter((c) => c.url.startsWith("https://api.resend.com"));
 const journal = (root: string) => (existsSync(join(root, WEBHOOK_HEALTH_LOG)) ? readFileSync(join(root, WEBHOOK_HEALTH_LOG), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 
 test("the watchdog runs every few minutes, well inside the 30-minute silence threshold", () => {
@@ -108,4 +125,54 @@ test("a failed GET is recorded as unknown, changes nothing, and never throws", a
   assert.equal(r.state, "unknown");
   assert.equal(readWebhookStatus(root).health?.subscription?.code, "network");
   assert.ok(existsSync(join(root, WEBHOOK_STATUS_FILE)));
+});
+
+test("a missing row while deliveries keep up (health UP): unknown, no POST or PATCH, no email", async () => {
+  const root = world();
+  seedHealth(root, "UP");
+  const api = fakeApi(null);
+  const r = await checkSubscription({ root, env: ENV, now: NOW, apiKey: "pk", fetch: api.f });
+  assert.equal(r.state, "unknown");
+  assert.equal(r.reconnect, null);
+  assert.equal(r.deferred, null);
+  assert.deepEqual(api.calls.map((c) => c.method), ["GET"]);
+  assert.equal(emails(api).length, 0);
+  assert.equal(readWebhookStatus(root).health?.subscription?.state, "unknown");
+  assert.equal(readWebhookStatus(root).health?.lastReconnectAt, null);
+});
+
+test("a missing row with no health yet: unknown, no POST, no email", async () => {
+  const root = world();
+  const api = fakeApi(null);
+  const r = await checkSubscription({ root, env: ENV, now: NOW, apiKey: "pk", fetch: api.f });
+  assert.equal(r.state, "unknown");
+  assert.equal(r.reconnect, null);
+  assert.deepEqual(api.calls.map((c) => c.method), ["GET"]);
+  assert.equal(emails(api).length, 0);
+});
+
+test("a missing row while deliveries are behind (health DOWN): resubscribe is attempted and Miles is emailed", async () => {
+  const root = world();
+  seedHealth(root, "DOWN");
+  const api = fakeApi(null);
+  const r = await checkSubscription({ root, env: ENV, now: NOW, apiKey: "pk", fetch: api.f });
+  assert.equal(r.state, "missing");
+  assert.deepEqual(r.reconnect, { ok: true, action: "created" });
+  const post = api.calls.find((c) => c.method === "POST");
+  assert.ok(post, "a POST to create the row");
+  assert.deepEqual(JSON.parse(String(post.body)), { hookUrl: HOOK, integrationName: "message.created" });
+  assert.equal(emails(api).length, 1);
+  assert.match(JSON.parse(String(emails(api)[0].body)).subject, /unsubscribed/);
+  assert.equal(readWebhookStatus(root).health?.lastReconnectAt, NOW.toISOString());
+});
+
+test("paused with health UP still resumes and emails Miles", async () => {
+  const root = world();
+  seedHealth(root, "UP");
+  const api = fakeApi({ subscribed: false });
+  const r = await checkSubscription({ root, env: ENV, now: NOW, apiKey: "pk", fetch: api.f });
+  assert.equal(r.state, "paused");
+  assert.deepEqual(r.reconnect, { ok: true, action: "resumed" });
+  assert.equal(api.row()?.is_subscribed, true);
+  assert.equal(emails(api).length, 1);
 });

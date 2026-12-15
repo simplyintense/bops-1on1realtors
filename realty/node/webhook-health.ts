@@ -124,8 +124,10 @@ async function checkSubscriptionNow(c: SubscriptionCheck): Promise<SubscriptionO
   const at = c.now.toISOString();
   const hookUrl = webhookHookUrl(c.env);
   const read = await readSubscription({ apiKey: c.apiKey, hookUrl, fetch: c.fetch });
-  const state = read.ok ? read.state : "unknown";
   const status = readWebhookStatus(c.root);
+  // The API key is phone-scoped, so the list can come back empty even while our hook is live. "missing" only counts when
+  // the silence detector says deliveries have fallen behind (DOWN); otherwise it is unknown, and nothing is resubscribed or sent.
+  const state = read.ok && !(read.state === "missing" && status.health?.state !== "DOWN") ? read.state : "unknown";
   const health: WebhookHealth = { ...(status.health ?? freshHealth(at)) };
   const prev = health.subscription?.state ?? null;
   health.subscription = { checkedAt: at, state, ...(read.ok ? {} : { code: read.code }) };
